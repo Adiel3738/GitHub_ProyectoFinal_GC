@@ -2,236 +2,404 @@
 #include "escena.h"
 #include "rostro.h"
 #include "raymath.h"
+#include <math.h>
 #include <stdio.h>
 
-enum { ANCHO = 1080, ALTO = 680 };
-typedef enum { MENU, HISTORIA, COMBATE, PAUSA, VICTORIA, DERROTA } Pantalla;
+enum { ANCHO = 1080, ALTO = 680, MAX_PANTALLAS = 4 };
 
-// La cima representa la pantalla activa. Al sacar PAUSA se recupera su origen.
-typedef struct { Pantalla contenido[4]; int cantidad; } PilaPantallas;
-static Pantalla cima(PilaPantallas p) { return p.contenido[p.cantidad-1]; }
-static void apilar(PilaPantallas *p, Pantalla s)
-{
-    if (p->cantidad < 4) p->contenido[p->cantidad++] = s;
-}
-static void desapilar(PilaPantallas *p) { if (p->cantidad > 1) p->cantidad--; }
-static void menu(PilaPantallas *p) { *p = (PilaPantallas){{MENU},1}; }
-static void jugar(PilaPantallas *p, Partida *partida)
-{
-    menu(p);
-    apilar(p,COMBATE);
-    iniciar_partida(partida);
-}
+typedef enum {
+    MENU, HISTORIA, COMBATE, PAUSA, VICTORIA, DERROTA
+} Pantalla;
 
-static const Color blanco = {241,244,255,255}, claro = {189,194,218,255};
-static const Color tinta = {12,16,35,255}, menta = {135,251,218,255};
+typedef struct {
+    Pantalla contenido[MAX_PANTALLAS];
+    int cantidad;
+} PilaPantallas;
 
-static void barra(Rectangle r, float progreso, Color fondo, Color lleno)
-{
-    DrawRectangleRec(r,fondo);
-    r.width *= Clamp(progreso,0,1);
-    if (r.width > 0) DrawRectangleRec(r,lleno);
-}
+// Datos que se conservan entre un fotograma y el siguiente.
+typedef struct {
+    Partida partida;
+    Partida escena;  // Posiciones para el fondo del menu y la historia.
+    Cinematica historia;
+    PilaPantallas pantallas;
+    bool salir;
+    bool mostrar_grafo;
+} Aplicacion;
 
-static bool boton(Rectangle r, const char *texto, bool primaria)
-{
-    bool encima = CheckCollisionPointRec(GetMousePosition(),r);
-    Color color = primaria ? menta : (Color){43,52,86,255};
-    DrawRectangleRounded(r,.22f,10,encima ? ColorBrightness(color,.2f) : color);
-    int tamano = r.height > 40 ? 21 : 17;
-    DrawText(texto,(int)r.x+15,(int)(r.y+(r.height-tamano)*.5f),tamano,primaria ? tinta : blanco);
-    return encima && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-}
+static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos);
+static void dibujar_aplicacion(Aplicacion *aplicacion);
 
-static void centrado(const char *texto, int y, int tamano, Color color)
-{
-    DrawText(texto,(ANCHO-MeasureText(texto,tamano))/2,y,tamano,color);
-}
-
-static void dibujar_hud(const Partida *p)
-{
-    const Nivel *n = nivel_actual(p->nivel);
-    DrawRectangleRounded((Rectangle){23,22,355,104},.17f,10,Fade(tinta,.91f));
-    DrawText(TextFormat("TRAMO %d / 3   %s",p->nivel+1,n->nombre),37,34,21,blanco);
-    DrawText("VIDA",38,69,16,claro);
-    for (int i = 0; i < VIDA_INICIAL; i++)
-        DrawRectangleRounded((Rectangle){91+i*28,68,22,14},.28f,6,
-                             p->vida > i ? (Color){255,120,153,255} : (Color){62,65,96,255});
-    DrawText("RUTA",38,94,16,claro);
-    barra((Rectangle){91,97,264,7},p->heroe.posicion.z/META,(Color){58,64,92,255},n->acento);
-
-    DrawRectangleRounded((Rectangle){ANCHO-237,23,212,92},.17f,10,Fade(tinta,.91f));
-    DrawText(p->recarga > 0 ? "PULSO RECARGANDO" : "PULSO LISTO  [F]",ANCHO-222,38,16,menta);
-    barra((Rectangle){ANCHO-222,63,181,6},1-p->recarga/.64f,(Color){51,60,89,255},menta);
-    if (p->nivel == TOTAL_NIVELES-1)
-        DrawText(TextFormat("SELLOS ROTOS  %d / %d",p->sellos,SELLOS),ANCHO-222,82,16,blanco);
-    else
-        DrawText(p->aturdido > 0 ? "Vigilante aturdido" : "Vigilante en persecucion",
-                 ANCHO-222,82,15,claro);
-
-    DrawRectangle(0,ALTO-38,ANCHO,38,Fade(tinta,.92f));
-    centrado("WASD / Flechas   Mover   |   Espacio   Saltar   |   F   Pulso   |   Q   Mirar atras   |   P   Pausa",ALTO-26,16,claro);
-    if (p->puerta_aviso && p->sellos < SELLOS)
-    {
-        DrawRectangle(ANCHO/2-231,134,462,37,Fade(tinta,.92f));
-        centrado("Lanza pulsos al Vigilante para abrir el umbral.",144,18,blanco);
-    }
-}
-
-static bool es_cine(Pantalla actual, Pantalla anterior)
-{
-    return actual == HISTORIA || (actual == PAUSA && anterior == HISTORIA);
-}
-
+// Abre el juego y repite dos acciones: actualizar datos y dibujar la pantalla.
 int main(void)
 {
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(ANCHO,ALTO,"El escape de Shark");
-    if (!IsWindowReady()) return 1;
+    InitWindow(ANCHO, ALTO, "El escape de Shark");
+    if (!IsWindowReady())
+        return 1;
+
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     if (!cargar_escena())
     {
-        fprintf(stderr,"No se pudo cargar el juego. Ejecuta el programa desde la carpeta que contiene assets.\n");
+        fprintf(stderr, "No se pudo cargar el juego. Ejecuta desde la carpeta que contiene assets.\n");
         liberar_escena();
         CloseWindow();
         return 1;
     }
 
-    Partida partida = {0}, escena = {0};
-    Cinematica cine = {0};
-    PilaPantallas pantallas = {{MENU},1};
-    bool salir = false, grafo = false;
-    while (!WindowShouldClose() && !salir)
+    Aplicacion aplicacion = {.pantallas = {{MENU}, 1}};
+    while (!WindowShouldClose() && !aplicacion.salir)
     {
-        float segundos_frame = GetFrameTime();
-        float dt = fminf(segundos_frame,.075f);
-        Pantalla actual = cima(pantallas);
-        if (IsKeyPressed(KEY_G)) grafo = !grafo;
-        if (IsKeyPressed(KEY_P))
-        {
-            if (actual == HISTORIA || actual == COMBATE) apilar(&pantallas,PAUSA);
-            else if (actual == PAUSA) desapilar(&pantallas);
-            actual = cima(pantallas);
-        }
-        if (IsKeyPressed(KEY_ESCAPE) && actual != MENU)
-        {
-            menu(&pantallas);
-            limpiar_pulsos(&partida);
-            cambiar_expresion(NEUTRO);
-            actual = MENU;
-        }
-        Pantalla anterior = pantallas.cantidad > 1 ? pantallas.contenido[pantallas.cantidad-2] : MENU;
-        if ((actual == HISTORIA || (actual == PAUSA && anterior == HISTORIA)) && IsKeyPressed(KEY_R))
-        {
-            iniciar_cinematica(&cine);
-            if (actual == PAUSA) desapilar(&pantallas);
-        }
-        if (actual == HISTORIA && avanzar_cinematica(&cine,segundos_frame)) jugar(&pantallas,&partida);
-        if (actual == COMBATE)
-        {
-            Resultado r = actualizar_partida(&partida,dt);
-            if (r == GANA || r == PIERDE)
-            {
-                apilar(&pantallas,r == GANA ? VICTORIA : DERROTA);
-                cambiar_expresion(r == GANA ? TRISTE : FELIZ);
-            }
-        }
-        actual = cima(pantallas);
-        anterior = pantallas.cantidad > 1 ? pantallas.contenido[pantallas.cantidad-2] : MENU;
-        if (actual != PAUSA) animar_rostro(dt);
-
-        BeginDrawing();
-        ClearBackground((Color){17,20,40,255});
-        if (actual == MENU)
-        {
-            escena.heroe.posicion = (Vector3){1.3f,0,8.3f};
-            escena.villano = (Vector3){-.95f,0,9.25f};
-            escena.giro_villano = 145;
-            Camera3D cam = {{1.6f,2.35f,5.0f},{.65f,1.25f,9.25f},{0,1,0},49,CAMERA_PERSPECTIVE};
-            dibujar_escena(&escena,cam,grafo);
-            DrawRectangleGradientH(0,0,780,ALTO,(Color){10,13,29,255},(Color){10,13,29,0});
-            DrawRectangle(52,77,60,4,menta);
-            DrawText("EL ESCAPE",52,100,69,blanco);
-            DrawText("DE SHARK",52,170,69,menta);
-            DrawText("Cruza tres tramos y despierta antes",55,253,22,claro);
-            DrawText("de que te alcance el Vigilante.",55,281,22,claro);
-            if (boton((Rectangle){55,337,306,50},"Jugar directo  [Enter]",true) || IsKeyPressed(KEY_ENTER))
-                jugar(&pantallas,&partida);
-            if (boton((Rectangle){55,397,306,48},"Ver historia  [H]",false) || IsKeyPressed(KEY_H))
-            {
-                iniciar_cinematica(&cine);
-                apilar(&pantallas,HISTORIA);
-            }
-            if (boton((Rectangle){55,455,306,44},"Salir",false)) salir = true;
-            DrawText("G   Mostrar grafo del rostro",55,ALTO-45,17,claro);
-        }
-        else if (es_cine(actual,anterior))
-        {
-            Camera3D cam = tomar_escena(&cine,&escena);
-            dibujar_escena(&escena,cam,grafo);
-            DrawRectangle(0,0,ANCHO,48,tinta);
-            DrawRectangle(0,ALTO-140,ANCHO,140,tinta);
-            DrawText("HISTORIA",27,15,18,menta);
-            int segundos = (int)cine.total;
-            DrawText(TextFormat("%02d:%02d / 01:36",segundos/60,segundos%60),ANCHO-163,15,18,claro);
-            barra((Rectangle){0,48,ANCHO,3},cine.total/DURACION_CINE,Fade(claro,.22f),menta);
-            centrado(subtitulo_cine(&cine),ALTO-117,21,blanco);
-            if (opciones_cine(&cine))
-                centrado("1  Hablar del amanecer     /     2  Hablar de casa",ALTO-87,16,menta);
-            bool pausa = actual == PAUSA;
-            if (boton((Rectangle){340,ALTO-54,135,36},pausa ? "Reanudar [P]" : "Pausar [P]",pausa))
-            {
-                if (pausa) desapilar(&pantallas);
-                else apilar(&pantallas,PAUSA);
-            }
-            if (boton((Rectangle){486,ALTO-54,135,36},"Reiniciar [R]",false))
-            {
-                iniciar_cinematica(&cine);
-                if (pausa) desapilar(&pantallas);
-            }
-            if (boton((Rectangle){632,ALTO-54,100,36},"Salir",false))
-            {
-                menu(&pantallas);
-                cambiar_expresion(NEUTRO);
-            }
-            if (cine.total > DURACION_CINE - 1 && !pausa)
-                DrawRectangle(0,0,ANCHO,ALTO,Fade(tinta,Clamp(cine.total-DURACION_CINE+1,0,1)));
-        }
-        else
-        {
-            dibujar_escena(&partida,camara_partida(&partida,IsKeyDown(KEY_Q)),grafo);
-            dibujar_hud(&partida);
-            if (actual == COMBATE && partida.nivel == 0 && partida.avance < .5f)
-                DrawRectangle(0,0,ANCHO,ALTO,Fade(tinta,1-partida.avance*2));
-            if (actual == PAUSA || actual == VICTORIA || actual == DERROTA)
-            {
-                DrawRectangle(0,0,ANCHO,ALTO,Fade(tinta,.70f));
-                DrawRectangleRounded((Rectangle){340,217,400,240},.10f,12,tinta);
-                const char *titulo = actual == PAUSA ? "En pausa" : (actual == VICTORIA ? "Despertaste" : "El Vigilante te alcanzo");
-                centrado(titulo,247,31,blanco);
-                const char *detalle = actual == PAUSA ? "La partida se queda donde la dejaste." :
-                        (actual == VICTORIA ? "Abriste la salida y escapaste del sueno." : "La salida sigue ahi. Puedes volver a intentarlo.");
-                centrado(detalle,289,17,claro);
-                if (boton((Rectangle){394,331,292,45},actual == PAUSA ? "Reanudar [P]" : "Volver a jugar [Enter]",true) ||
-                    (actual != PAUSA && IsKeyPressed(KEY_ENTER)))
-                {
-                    if (actual == PAUSA) desapilar(&pantallas);
-                    else jugar(&pantallas,&partida);
-                }
-                if (boton((Rectangle){394,385,292,43},"Volver al menu [Esc]",false))
-                {
-                    menu(&pantallas);
-                    limpiar_pulsos(&partida);
-                    cambiar_expresion(NEUTRO);
-                }
-            }
-        }
-        EndDrawing();
+        float segundos = GetFrameTime();
+        actualizar_aplicacion(&aplicacion, segundos);
+        dibujar_aplicacion(&aplicacion);
     }
 
-    limpiar_pulsos(&partida);
+    limpiar_pulsos(&aplicacion.partida);
     liberar_escena();
     CloseWindow();
     return 0;
+}
+
+static const Color blanco = {241, 244, 255, 255};
+static const Color claro  = {189, 194, 218, 255};
+static const Color tinta  = { 12,  16,  35, 255};
+static const Color menta  = {135, 251, 218, 255};
+
+// La pantalla activa siempre es la última que se agregó a la pila.
+static Pantalla pantalla_actual(const PilaPantallas *pila)
+{
+    return pila->contenido[pila->cantidad - 1];
+}
+
+// Mira qué pantalla está debajo de la pausa.
+static Pantalla pantalla_anterior(const PilaPantallas *pila)
+{
+    if (pila->cantidad > 1)
+        return pila->contenido[pila->cantidad - 2];
+
+    return MENU;
+}
+
+// Agrega una pantalla encima de la que se está mostrando.
+static void apilar(PilaPantallas *pila, Pantalla pantalla)
+{
+    if (pila->cantidad < MAX_PANTALLAS)
+    {
+        pila->contenido[pila->cantidad] = pantalla;
+        pila->cantidad++;
+    }
+}
+
+// Quita la pantalla de arriba para regresar a la anterior.
+static void desapilar(PilaPantallas *pila)
+{
+    if (pila->cantidad > 1)
+        pila->cantidad--;
+}
+
+// Regresa al menú y limpia los pulsos que queden en la partida.
+static void volver_al_menu(Aplicacion *aplicacion)
+{
+    aplicacion->pantallas = (PilaPantallas){{MENU}, 1};
+    limpiar_pulsos(&aplicacion->partida);
+    cambiar_expresion(NEUTRO);
+}
+
+// Abre combate e inicia una partida desde el primer tramo.
+static void jugar_directo(Aplicacion *aplicacion)
+{
+    aplicacion->pantallas = (PilaPantallas){{MENU, COMBATE}, 2};
+    iniciar_partida(&aplicacion->partida);
+}
+
+// Indica si estamos viendo la historia o si está en pausa.
+static bool es_historia(const PilaPantallas *pila, Pantalla actual)
+{
+    return actual == HISTORIA ||
+           (actual == PAUSA && pantalla_anterior(pila) == HISTORIA);
+}
+
+// Lee las teclas de pausa, regreso al menú y vista del grafo.
+static void leer_teclas(Aplicacion *aplicacion)
+{
+    PilaPantallas *pila = &aplicacion->pantallas;
+    Pantalla actual = pantalla_actual(pila);
+
+    if (IsKeyPressed(KEY_G))
+        aplicacion->mostrar_grafo = !aplicacion->mostrar_grafo;
+
+    // Esc tiene prioridad si se presiona junto con otra tecla.
+    if (IsKeyPressed(KEY_ESCAPE) && actual != MENU)
+    {
+        volver_al_menu(aplicacion);
+        return;
+    }
+
+    if (IsKeyPressed(KEY_P))
+    {
+        if (actual == HISTORIA || actual == COMBATE)
+            apilar(pila, PAUSA);
+        else if (actual == PAUSA)
+            desapilar(pila);
+    }
+}
+
+// Avanza la historia o la partida según la pantalla que esté activa.
+static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
+{
+    float segundos_juego = fminf(segundos, .075f);
+    leer_teclas(aplicacion);
+
+    PilaPantallas *pila = &aplicacion->pantallas;
+    Pantalla actual = pantalla_actual(pila);
+
+    if (IsKeyPressed(KEY_R) && es_historia(pila, actual))
+    {
+        iniciar_cinematica(&aplicacion->historia);
+        if (actual == PAUSA)
+            desapilar(pila);
+    }
+
+    if (actual == HISTORIA)
+    {
+        if (avanzar_cinematica(&aplicacion->historia, segundos))
+            jugar_directo(aplicacion);
+    }
+    else if (actual == COMBATE)
+    {
+        Resultado resultado = actualizar_partida(&aplicacion->partida, segundos_juego);
+        if (resultado == GANA || resultado == PIERDE)
+        {
+            apilar(pila, resultado == GANA ? VICTORIA : DERROTA);
+            cambiar_expresion(resultado == GANA ? TRISTE : FELIZ);
+        }
+    }
+
+    if (pantalla_actual(pila) != PAUSA)
+        animar_rostro(segundos_juego);
+}
+
+// Pinta el fondo y lo rellena según un progreso entre cero y uno.
+static void barra(Rectangle rectangulo, float progreso, Color fondo, Color lleno)
+{
+    DrawRectangleRec(rectangulo, fondo);
+    rectangulo.width *= Clamp(progreso, 0, 1);
+    if (rectangulo.width > 0)
+        DrawRectangleRec(rectangulo, lleno);
+}
+
+// Dibuja el boton y devuelve true justo cuando se hace clic.
+static bool boton(Rectangle rectangulo, const char *texto, bool destacado)
+{
+    bool raton_encima = CheckCollisionPointRec(GetMousePosition(), rectangulo);
+    Color color = destacado ? menta : (Color){43, 52, 86, 255};
+    DrawRectangleRounded(rectangulo, .22f, 10, raton_encima ? ColorBrightness(color, .2f) : color);
+
+    int tamano = rectangulo.height > 40 ? 21 : 17;
+    int x = (int)rectangulo.x + 15;
+    int y = (int)(rectangulo.y + (rectangulo.height - tamano) * .5f);
+    DrawText(texto, x, y, tamano, destacado ? tinta : blanco);
+
+    return raton_encima && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+// Mide el texto para colocarlo en el centro horizontal de la ventana.
+static void dibujar_texto_centrado(const char *texto, int y, int tamano, Color color)
+{
+    int x = (ANCHO - MeasureText(texto, tamano)) / 2;
+    DrawText(texto, x, y, tamano, color);
+}
+
+// Pone encima de la escena la vida, el tramo, la ruta y el estado del pulso.
+static void dibujar_hud(const Partida *partida)
+{
+    const Nivel *nivel = nivel_actual(partida->nivel);
+
+    DrawRectangleRounded((Rectangle){23, 22, 355, 104}, .17f, 10, Fade(tinta, .91f));
+    DrawText(TextFormat("TRAMO %d / %d   %s", partida->nivel + 1, TOTAL_NIVELES, nivel->nombre),
+             37, 34, 21, blanco);
+    DrawText("VIDA", 38, 69, 16, claro);
+
+    for (int i = 0; i < VIDA_INICIAL; i++)
+    {
+        Color color = partida->vida > i ? (Color){255, 120, 153, 255} : (Color){62, 65, 96, 255};
+        DrawRectangleRounded((Rectangle){91 + i * 28, 68, 22, 14}, .28f, 6, color);
+    }
+
+    DrawText("RUTA", 38, 94, 16, claro);
+    barra((Rectangle){91, 97, 264, 7}, partida->heroe.posicion.z / META,
+          (Color){58, 64, 92, 255}, nivel->acento);
+
+    DrawRectangleRounded((Rectangle){ANCHO - 237, 23, 212, 92}, .17f, 10, Fade(tinta, .91f));
+    const char *pulso = partida->recarga > 0 ? "PULSO RECARGANDO" : "PULSO LISTO  [F]";
+    DrawText(pulso, ANCHO - 222, 38, 16, menta);
+    barra((Rectangle){ANCHO - 222, 63, 181, 6}, 1 - partida->recarga / DURACION_RECARGA,
+          (Color){51, 60, 89, 255}, menta);
+
+    if (partida->nivel == TOTAL_NIVELES - 1)
+        DrawText(TextFormat("SELLOS ROTOS  %d / %d", partida->sellos, SELLOS), ANCHO - 222, 82, 16, blanco);
+    else
+        DrawText(partida->aturdido > 0 ? "Vigilante aturdido" : "Vigilante en persecucion",
+                 ANCHO - 222, 82, 15, claro);
+
+    DrawRectangle(0, ALTO - 38, ANCHO, 38, Fade(tinta, .92f));
+    dibujar_texto_centrado("WASD / Flechas   Mover   |   Espacio   Saltar   |   F   Pulso   |   Q   Mirar atras   |   P   Pausa",
+             ALTO - 26, 16, claro);
+
+    if (partida->puerta_aviso && puerta_cerrada(partida))
+    {
+        DrawRectangle(ANCHO / 2 - 231, 134, 462, 37, Fade(tinta, .92f));
+        dibujar_texto_centrado("Lanza pulsos al Vigilante para abrir el umbral.", 144, 18, blanco);
+    }
+}
+
+// Dibuja el fondo del menú y permite iniciar el juego, la historia o salir.
+static void dibujar_menu(Aplicacion *aplicacion)
+{
+    aplicacion->escena.heroe.posicion = (Vector3){1.3f, 0, 8.3f};
+    aplicacion->escena.villano = (Vector3){-.95f, 0, 9.25f};
+    aplicacion->escena.giro_villano = 145;
+
+    Camera3D camara = {
+        .position = {1.6f, 2.35f, 5.0f},
+        .target = {.65f, 1.25f, 9.25f},
+        .up = {0, 1, 0},
+        .fovy = 49,
+        .projection = CAMERA_PERSPECTIVE
+    };
+    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
+
+    DrawRectangleGradientH(0, 0, 780, ALTO, (Color){10, 13, 29, 255}, (Color){10, 13, 29, 0});
+    DrawRectangle(52, 77, 60, 4, menta);
+    DrawText("EL ESCAPE", 52, 100, 69, blanco);
+    DrawText("DE SHARK", 52, 170, 69, menta);
+    DrawText("Cruza tres tramos y despierta antes", 55, 253, 22, claro);
+    DrawText("de que te alcance el Vigilante.", 55, 281, 22, claro);
+
+    if (boton((Rectangle){55, 337, 306, 50}, "Jugar directo  [Enter]", true) || IsKeyPressed(KEY_ENTER))
+        jugar_directo(aplicacion);
+
+    if (boton((Rectangle){55, 397, 306, 48}, "Ver historia  [H]", false) || IsKeyPressed(KEY_H))
+    {
+        iniciar_cinematica(&aplicacion->historia);
+        apilar(&aplicacion->pantallas, HISTORIA);
+    }
+
+    if (boton((Rectangle){55, 455, 306, 44}, "Salir", false))
+        aplicacion->salir = true;
+
+    DrawText("G   Mostrar grafo del rostro", 55, ALTO - 45, 17, claro);
+}
+
+// Dibuja la toma de la cinemática, sus subtítulos y los botones de reproducción.
+static void dibujar_historia(Aplicacion *aplicacion, bool pausa)
+{
+    Cinematica *historia = &aplicacion->historia;
+    PilaPantallas *pila = &aplicacion->pantallas;
+
+    Camera3D camara = tomar_escena(historia, &aplicacion->escena);
+    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
+    DrawRectangle(0, 0, ANCHO, 48, tinta);
+    DrawRectangle(0, ALTO - 140, ANCHO, 140, tinta);
+    DrawText("HISTORIA", 27, 15, 18, menta);
+
+    int segundos = (int)historia->total;
+    DrawText(TextFormat("%02d:%02d / 01:36", segundos / 60, segundos % 60),
+             ANCHO - 163, 15, 18, claro);
+    barra((Rectangle){0, 48, ANCHO, 3}, historia->total / DURACION_CINE, Fade(claro, .22f), menta);
+    dibujar_texto_centrado(subtitulo_cine(historia), ALTO - 117, 21, blanco);
+
+    if (opciones_cine(historia))
+        dibujar_texto_centrado("1  Hablar del amanecer     /     2  Hablar de casa", ALTO - 87, 16, menta);
+
+    if (boton((Rectangle){340, ALTO - 54, 135, 36}, pausa ? "Reanudar [P]" : "Pausar [P]", pausa))
+    {
+        if (pausa)
+            desapilar(pila);
+        else
+            apilar(pila, PAUSA);
+    }
+
+    if (boton((Rectangle){486, ALTO - 54, 135, 36}, "Reiniciar [R]", false))
+    {
+        iniciar_cinematica(historia);
+        if (pausa)
+            desapilar(pila);
+    }
+
+    if (boton((Rectangle){632, ALTO - 54, 100, 36}, "Salir", false))
+        volver_al_menu(aplicacion);
+
+    if (historia->total > DURACION_CINE - 1 && !pausa)
+        DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, Clamp(historia->total - DURACION_CINE + 1, 0, 1)));
+}
+
+// Muestra las opciones de pausa, victoria o derrota.
+static void dibujar_panel_partida(Aplicacion *aplicacion, Pantalla actual)
+{
+    bool pausa = actual == PAUSA;
+    const char *titulo = "El Vigilante te alcanzo";
+    const char *detalle = "La salida sigue ahi. Puedes volver a intentarlo.";
+
+    if (pausa)
+    {
+        titulo = "En pausa";
+        detalle = "La partida se queda donde la dejaste.";
+    }
+    else if (actual == VICTORIA)
+    {
+        titulo = "Despertaste";
+        detalle = "Abriste la salida y escapaste del sueno.";
+    }
+
+    DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, .70f));
+    DrawRectangleRounded((Rectangle){340, 217, 400, 240}, .10f, 12, tinta);
+    dibujar_texto_centrado(titulo, 247, 31, blanco);
+    dibujar_texto_centrado(detalle, 289, 17, claro);
+
+    const char *accion = pausa ? "Reanudar [P]" : "Volver a jugar [Enter]";
+    if (boton((Rectangle){394, 331, 292, 45}, accion, true) || (!pausa && IsKeyPressed(KEY_ENTER)))
+    {
+        if (pausa)
+            desapilar(&aplicacion->pantallas);
+        else
+            jugar_directo(aplicacion);
+    }
+
+    if (boton((Rectangle){394, 385, 292, 43}, "Volver al menu [Esc]", false))
+        volver_al_menu(aplicacion);
+}
+
+// Dibuja el tramo con su cámara y después coloca el HUD en 2D.
+static void dibujar_partida(Aplicacion *aplicacion, Pantalla actual)
+{
+    Partida *partida = &aplicacion->partida;
+    Camera3D camara = camara_partida(partida, IsKeyDown(KEY_Q));
+    dibujar_escena(partida, camara, aplicacion->mostrar_grafo);
+    dibujar_hud(partida);
+
+    if (actual == COMBATE && partida->nivel == 0 && partida->avance < .5f)
+        DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, 1 - partida->avance * 2));
+
+    if (actual == PAUSA || actual == VICTORIA || actual == DERROTA)
+        dibujar_panel_partida(aplicacion, actual);
+}
+
+// Dibuja un fotograma de la pantalla activa y lo presenta en la ventana.
+static void dibujar_aplicacion(Aplicacion *aplicacion)
+{
+    Pantalla actual = pantalla_actual(&aplicacion->pantallas);
+
+    BeginDrawing();
+    ClearBackground((Color){17, 20, 40, 255});
+
+    if (actual == MENU)
+        dibujar_menu(aplicacion);
+    else if (es_historia(&aplicacion->pantallas, actual))
+        dibujar_historia(aplicacion, actual == PAUSA);
+    else
+        dibujar_partida(aplicacion, actual);
+
+    EndDrawing();
 }

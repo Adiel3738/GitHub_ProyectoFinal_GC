@@ -7,6 +7,7 @@
 #define TOTAL_NIVELES 3
 #define VIDA_INICIAL 5
 #define SELLOS 3
+#define DURACION_RECARGA .64f
 
 typedef enum { BARRERA, TRAMPA, MOVIL } TipoObstaculo;
 typedef struct { Vector3 centro, tamano; TipoObstaculo tipo; float recorrido; } Obstaculo;
@@ -18,7 +19,7 @@ typedef struct {
     int total;
 } Nivel;
 typedef struct {
-    Vector3 posicion, direccion;
+    Vector3 posicion;
     float velocidad_y, giro, animacion;
     bool en_suelo;
 } Heroe;
@@ -40,7 +41,8 @@ typedef enum { SIGUE, GANA, PIERDE } Resultado;
 const Nivel *nivel_actual(int nivel);
 Vector3 centro_obstaculo(Obstaculo obstaculo, float tiempo);
 void iniciar_partida(Partida *partida);
-Resultado actualizar_partida(Partida *partida, float dt);
+Resultado actualizar_partida(Partida *partida, float segundos);
+bool puerta_cerrada(const Partida *partida);
 void limpiar_pulsos(Partida *partida);
 Camera3D camara_partida(const Partida *partida, bool mirar_atras);
 

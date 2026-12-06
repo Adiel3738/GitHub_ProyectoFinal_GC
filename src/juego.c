@@ -27,243 +27,394 @@ static const Nivel niveles[] = {
     {"El umbral", {190,118,255,255}, 4.5f, umbral, 4}
 };
 
-const Nivel *nivel_actual(int nivel) { return &niveles[nivel]; }
-
-Vector3 centro_obstaculo(Obstaculo o, float tiempo)
+// El numero del tramo indica qué grupo de obstáculos usar.
+const Nivel *nivel_actual(int nivel)
 {
-    o.centro.x += o.recorrido * sinf(tiempo * 1.45f + o.centro.z*.22f);
-    return o.centro;
+    return &niveles[nivel];
 }
 
-void limpiar_pulsos(Partida *p)
+// Las barreras quietas tienen recorrido cero. Las móviles oscilan en X.
+Vector3 centro_obstaculo(Obstaculo obstaculo, float tiempo)
 {
-    while (p->pulsos)
+    Vector3 centro = obstaculo.centro;
+    centro.x += obstaculo.recorrido * sinf(tiempo * 1.45f + centro.z * .22f);
+    return centro;
+}
+
+// Libera la lista enlazada comenzando por su primer pulso.
+void limpiar_pulsos(Partida *partida)
+{
+    while (partida->pulsos != NULL)
     {
-        Pulso *bala = p->pulsos;
-        p->pulsos = bala->siguiente;
-        free(bala);
+        Pulso *primero = partida->pulsos;
+        partida->pulsos = primero->siguiente;
+        free(primero);
     }
 }
 
-static void iniciar_nivel(Partida *p)
+// Coloca a Shark y al Vigilante al inicio del tramo. La vida se conserva.
+static void iniciar_nivel(Partida *partida)
 {
-    limpiar_pulsos(p);
-    p->heroe = (Heroe){.posicion = {0,0,3}, .direccion = {0,0,1}, .en_suelo = true};
-    p->villano = (Vector3){0,0,-4.5f};
-    p->giro_villano = 0;
-    p->paso_villano = 0;
-    p->avance = p->aturdido = p->recarga = p->invencible = 0;
-    p->sellos = 0;
-    p->puerta_aviso = false;
+    limpiar_pulsos(partida);
+    partida->heroe = (Heroe){.posicion = {0, 0, 3}, .en_suelo = true};
+    partida->villano = (Vector3){0, 0, -4.5f};
+    partida->giro_villano = 0;
+    partida->paso_villano = 0;
+    partida->avance = 0;
+    partida->aturdido = 0;
+    partida->recarga = 0;
+    partida->invencible = 0;
+    partida->sellos = 0;
+    partida->puerta_aviso = false;
     cambiar_expresion(ENOJADO);
 }
 
-void iniciar_partida(Partida *p)
+// Borra la partida anterior y arranca en el primer tramo con vida completa.
+void iniciar_partida(Partida *partida)
 {
-    limpiar_pulsos(p);
-    *p = (Partida){.vida = VIDA_INICIAL};
-    iniciar_nivel(p);
+    limpiar_pulsos(partida);
+    *partida = (Partida){.vida = VIDA_INICIAL};
+    iniciar_nivel(partida);
 }
 
-static BoundingBox caja(Vector3 c, Vector3 mitad)
+// Construye una caja de choque del centro hacia sus dos esquinas.
+static BoundingBox caja(Vector3 centro, Vector3 mitad)
 {
-    return (BoundingBox){Vector3Subtract(c,mitad), Vector3Add(c,mitad)};
+    return (BoundingBox){Vector3Subtract(centro, mitad), Vector3Add(centro, mitad)};
 }
 
+// La posición de Shark está en sus pies. Su caja empieza desde ahí.
 static BoundingBox caja_heroe(Vector3 pies)
 {
-    return caja(Vector3Add(pies,(Vector3){0,.65f,0}), (Vector3){.32f,.64f,.32f});
+    Vector3 centro = Vector3Add(pies, (Vector3){0, .65f, 0});
+    return caja(centro, (Vector3){.32f, .64f, .32f});
 }
 
-static bool choca_solido(const Partida *p, Vector3 pies)
+// Usa la misma posición y tamaño que se emplean al dibujar el objeto.
+static BoundingBox caja_obstaculo(Obstaculo obstaculo, float tiempo)
 {
-    const Nivel *nivel = nivel_actual(p->nivel);
-    if (p->nivel == TOTAL_NIVELES-1 && p->sellos < SELLOS && pies.z > META-.55f) return true;
+    return caja(centro_obstaculo(obstaculo, tiempo), Vector3Scale(obstaculo.tamano, .5f));
+}
+
+// La puerta del último tramo necesita tres impactos contra el Vigilante.
+bool puerta_cerrada(const Partida *partida)
+{
+    return partida->nivel == TOTAL_NIVELES - 1 && partida->sellos < SELLOS;
+}
+
+// Comprueba si Shark puede ocupar la posición que intentó alcanzar.
+static bool choca_solido(const Partida *partida, Vector3 pies)
+{
+    if (puerta_cerrada(partida) && pies.z > META - .55f)
+        return true;
+
+    const Nivel *nivel = nivel_actual(partida->nivel);
+    BoundingBox cuerpo = caja_heroe(pies);
     for (int i = 0; i < nivel->total; i++)
     {
-        Obstaculo o = nivel->obstaculos[i];
-        if (o.tipo == TRAMPA) continue;
-        BoundingBox b = caja(centro_obstaculo(o,p->avance), Vector3Scale(o.tamano,.5f));
-        if (CheckCollisionBoxes(caja_heroe(pies), b)) return true;
+        Obstaculo obstaculo = nivel->obstaculos[i];
+        if (obstaculo.tipo == TRAMPA)
+            continue;
+
+        if (CheckCollisionBoxes(cuerpo, caja_obstaculo(obstaculo, partida->avance)))
+            return true;
     }
     return false;
 }
 
-static void mover_heroe(Partida *p, float dt, Vector3 direccion, bool salto)
+// Intenta mover a Shark eje por eje para que se deslice junto a una barrera.
+static void mover_horizontal(Partida *partida, Vector3 direccion, float distancia)
 {
-    Heroe *h = &p->heroe;
-    Vector3 anterior = h->posicion;
-    if (Vector3LengthSqr(direccion) > 0)
+    if (distancia == 0 || (direccion.x == 0 && direccion.z == 0))
+        return;
+
+    Heroe *heroe = &partida->heroe;
+    heroe->giro = atan2f(direccion.x, direccion.z) * RAD2DEG;
+
+    float limite_lateral = ANCHO_PASILLO / 2 - .4f;
+    Vector3 intento = heroe->posicion;
+    intento.x = Clamp(intento.x + direccion.x * distancia, -limite_lateral, limite_lateral);
+    if (!choca_solido(partida, intento))
+        heroe->posicion.x = intento.x;
+
+    intento = heroe->posicion;
+    intento.z = Clamp(intento.z + direccion.z * distancia, .4f, META + 1.5f);
+    partida->puerta_aviso = puerta_cerrada(partida) && intento.z > META - 1.2f;
+    if (!choca_solido(partida, intento))
+        heroe->posicion.z = intento.z;
+}
+
+// Devuelve la altura donde aterriza Shark si cae encima de una plataforma.
+static float revisar_aterrizaje(Partida *partida, float altura_buscada)
+{
+    Heroe *heroe = &partida->heroe;
+    const Nivel *nivel = nivel_actual(partida->nivel);
+
+    for (int i = 0; i < nivel->total; i++)
     {
-        h->direccion = direccion;
-        h->giro = atan2f(direccion.x, direccion.z) * RAD2DEG;
-        float velocidad = IsKeyDown(KEY_LEFT_SHIFT) ? 7.5f : 6.4f;
-        Vector3 d = Vector3Scale(direccion, velocidad * dt);
-        Vector3 intento = h->posicion;
-        intento.x = Clamp(intento.x + d.x, -ANCHO_PASILLO/2+.4f, ANCHO_PASILLO/2-.4f);
-        if (!choca_solido(p,intento)) h->posicion.x = intento.x;
-        intento = h->posicion;
-        intento.z = Clamp(intento.z + d.z, .4f, META+1.5f);
-        p->puerta_aviso = p->nivel == TOTAL_NIVELES-1 && p->sellos < SELLOS && intento.z > META-1.2f;
-        if (!choca_solido(p,intento)) h->posicion.z = intento.z;
-    }
-    if (salto && h->en_suelo) h->velocidad_y = 5.5f;
-    h->velocidad_y -= 12.0f * dt;
-    float y_buscada = h->posicion.y + h->velocidad_y * dt;
-    h->en_suelo = y_buscada <= 0;
-    const Nivel *n = nivel_actual(p->nivel);
-    // Si el avatar baja sobre una plataforma, aterriza arriba de ella.
-    if (h->velocidad_y <= 0)
-        for (int i = 0; i < n->total; i++)
+        Obstaculo obstaculo = nivel->obstaculos[i];
+        if (obstaculo.tipo == TRAMPA)
+            continue;
+
+        Vector3 centro = centro_obstaculo(obstaculo, partida->avance);
+        float superficie = centro.y + obstaculo.tamano.y / 2;
+        bool dentro_x = fabsf(heroe->posicion.x - centro.x) < obstaculo.tamano.x * .5f + .3f;
+        bool dentro_z = fabsf(heroe->posicion.z - centro.z) < obstaculo.tamano.z * .5f + .3f;
+        if (dentro_x && dentro_z && heroe->posicion.y >= superficie - .002f && altura_buscada <= superficie)
         {
-            Obstaculo o = n->obstaculos[i];
-            Vector3 c = centro_obstaculo(o,p->avance);
-            float altura = c.y+o.tamano.y/2;
-            if (o.tipo != TRAMPA && h->posicion.y >= altura-.002f && y_buscada <= altura &&
-                fabsf(h->posicion.x-c.x) < o.tamano.x*.5f+.3f &&
-                fabsf(h->posicion.z-c.z) < o.tamano.z*.5f+.3f)
-            {
-                y_buscada = altura;
-                h->en_suelo = true;
-            }
+            altura_buscada = superficie;
+            heroe->en_suelo = true;
         }
-    // Evita atravesar una plataforma por abajo al saltar.
-    Vector3 vertical = {h->posicion.x,y_buscada,h->posicion.z};
-    if (h->velocidad_y > 0 && choca_solido(p,vertical))
-    {
-        y_buscada = h->posicion.y;
-        h->velocidad_y = 0;
     }
-    h->posicion.y = fmaxf(0,y_buscada);
-    if (h->en_suelo) h->velocidad_y = 0;
-    if (Vector3LengthSqr((Vector3){h->posicion.x-anterior.x,0,h->posicion.z-anterior.z}) > .000001f)
-        h->animacion += dt * 12;
-    else h->animacion = Lerp(h->animacion, roundf(h->animacion/PI)*PI, fminf(1,dt*12));
+    return altura_buscada;
 }
 
-static void disparar(Partida *p)
+// Aplica el salto y la gravedad. Detiene a Shark en el piso o en una plataforma.
+static void mover_vertical(Partida *partida, float segundos, bool salto)
 {
-    if (p->recarga > 0) return;
-    Vector3 salida = Vector3Add(p->heroe.posicion,(Vector3){0,.9f,0});
-    Vector3 destino = Vector3Add(p->villano,(Vector3){0,1.12f,0});
-    Vector3 direccion = Vector3Subtract(destino,salida);
-    if (Vector3LengthSqr(direccion) < .001f) direccion = (Vector3){0,0,-1};
-    Pulso *pulso = malloc(sizeof(*pulso));
-    if (!pulso) return;
-    *pulso = (Pulso){salida,Vector3Scale(Vector3Normalize(direccion),14.0f),1.8f,p->pulsos};
-    p->pulsos = pulso;
-    p->recarga = .64f;
-}
+    Heroe *heroe = &partida->heroe;
+    if (salto && heroe->en_suelo)
+        heroe->velocidad_y = 5.5f;
 
-static void actualizar_pulsos(Partida *p, float dt)
-{
-    Pulso **enlace = &p->pulsos;
-    while (*enlace)
+    heroe->velocidad_y -= 12.0f * segundos;
+    Vector3 intento = heroe->posicion;
+    intento.y += heroe->velocidad_y * segundos;
+    heroe->en_suelo = intento.y <= 0;
+
+    if (heroe->velocidad_y <= 0)
+        intento.y = revisar_aterrizaje(partida, intento.y);
+    else if (choca_solido(partida, intento))
     {
-        Pulso *b = *enlace;
-        b->posicion = Vector3Add(b->posicion,Vector3Scale(b->velocidad,dt));
-        b->tiempo -= dt;
-        Vector3 centro = Vector3Add(p->villano,(Vector3){0,1.12f,0});
-        BoundingBox zona = caja(centro,(Vector3){.61f,1.0f,.53f});
-        bool impacto = CheckCollisionBoxSphere(zona,b->posicion,.16f);
-        if (impacto || b->tiempo <= 0)
+        // Si golpea una plataforma por abajo, el salto se detiene.
+        intento.y = heroe->posicion.y;
+        heroe->velocidad_y = 0;
+    }
+
+    heroe->posicion.y = fmaxf(0, intento.y);
+    if (heroe->en_suelo)
+        heroe->velocidad_y = 0;
+}
+
+// Junta movimiento, salto y animación de los pasos.
+static void mover_heroe(Partida *partida, Vector3 direccion, float velocidad, bool salto, float segundos)
+{
+    Heroe *heroe = &partida->heroe;
+    Vector3 posicion_anterior = heroe->posicion;
+    mover_horizontal(partida, direccion, velocidad * segundos);
+    mover_vertical(partida, segundos, salto);
+
+    Vector3 movimiento = Vector3Subtract(heroe->posicion, posicion_anterior);
+    movimiento.y = 0;
+    if (Vector3LengthSqr(movimiento) > .000001f)
+        heroe->animacion += segundos * 12;
+    else
+    {
+        float reposo = roundf(heroe->animacion / PI) * PI;
+        heroe->animacion = Lerp(heroe->animacion, reposo, fminf(1, segundos * 12));
+    }
+}
+
+// Crea un pulso hacia el Vigilante y lo agrega al principio de la lista.
+static void disparar(Partida *partida)
+{
+    if (partida->recarga > 0)
+        return;
+
+    Pulso *pulso = malloc(sizeof(*pulso));
+    if (!pulso)
+        return;
+
+    Vector3 salida = Vector3Add(partida->heroe.posicion, (Vector3){0, .9f, 0});
+    Vector3 destino = Vector3Add(partida->villano, (Vector3){0, 1.12f, 0});
+    Vector3 direccion = Vector3Subtract(destino, salida);
+    if (Vector3LengthSqr(direccion) < .001f)
+        direccion = (Vector3){0, 0, -1};
+    pulso->posicion = salida;
+    pulso->velocidad = Vector3Scale(Vector3Normalize(direccion), 14.0f);
+    pulso->tiempo = 1.8f;
+    pulso->siguiente = partida->pulsos;
+
+    partida->pulsos = pulso;
+    partida->recarga = DURACION_RECARGA;
+}
+
+// Avanza cada pulso. Si impacta o caduca, conecta su vecino anterior con el siguiente.
+static void actualizar_pulsos(Partida *partida, float segundos)
+{
+    Vector3 centro = Vector3Add(partida->villano, (Vector3){0, 1.12f, 0});
+    BoundingBox zona_villano = caja(centro, (Vector3){.61f, 1.0f, .53f});
+    Pulso *anterior = NULL;
+    Pulso *pulso = partida->pulsos;
+
+    while (pulso != NULL)
+    {
+        Pulso *siguiente = pulso->siguiente;
+        pulso->posicion = Vector3Add(pulso->posicion, Vector3Scale(pulso->velocidad, segundos));
+        pulso->tiempo -= segundos;
+        bool impacto = CheckCollisionBoxSphere(zona_villano, pulso->posicion, .16f);
+
+        if (impacto || pulso->tiempo <= 0)
         {
-            *enlace = b->siguiente;
-            free(b);
+            if (anterior == NULL)
+                partida->pulsos = siguiente;
+            else
+                anterior->siguiente = siguiente;
+            free(pulso);
+
             if (impacto)
             {
-                p->aturdido = 1.65f;
-                if (p->nivel == TOTAL_NIVELES-1 && p->sellos < SELLOS) p->sellos++;
+                partida->aturdido = 1.65f;
+                if (puerta_cerrada(partida))
+                    partida->sellos++;
                 cambiar_expresion(TRISTE);
             }
         }
-        else enlace = &b->siguiente;
+        else
+            anterior = pulso;
+
+        pulso = siguiente;
     }
 }
 
-static void herir(Partida *p)
+// Resta una vida y evita perder varias vidas de un solo golpe.
+static void herir(Partida *partida)
 {
-    if (p->invencible > 0) return;
-    p->vida--;
-    p->invencible = 1.8f;
-    if (p->vida > 0)
+    if (partida->invencible > 0)
+        return;
+
+    partida->vida--;
+    partida->invencible = 1.8f;
+    if (partida->vida > 0)
     {
-        p->villano.z = p->heroe.posicion.z-5.5f;
-        p->aturdido = .45f;
+        partida->villano.z = partida->heroe.posicion.z - 5.5f;
+        partida->aturdido = .45f;
         cambiar_expresion(FELIZ);
     }
 }
 
-Resultado actualizar_partida(Partida *p, float dt)
+// Cuenta lo que falta para recuperar el pulso, recibir daño o volver a perseguir.
+static void avanzar_relojes(Partida *partida, float segundos)
 {
-    // Mirando hacia +Z, el lado derecho de la pantalla corresponde a -X.
-    float x = (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) - (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT));
-    float z = (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP)) - (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN));
-    Vector3 direccion = Vector3Normalize((Vector3){x,0,z});
-    bool salto = IsKeyPressed(KEY_SPACE);
-    if (IsKeyDown(KEY_F)) disparar(p);
+    partida->avance += segundos;
+    partida->recarga = fmaxf(0, partida->recarga - segundos);
+    partida->invencible = fmaxf(0, partida->invencible - segundos);
 
-    while (dt > 0)
+    bool estaba_aturdido = partida->aturdido > 0;
+    partida->aturdido = fmaxf(0, partida->aturdido - segundos);
+    if (estaba_aturdido && partida->aturdido == 0)
+        cambiar_expresion(ENOJADO);
+}
+
+// Gira hacia Shark y lo sigue por el piso. Devuelve la distancia antes de avanzar.
+static float mover_vigilante(Partida *partida, bool persigue, float segundos)
+{
+    Vector3 hacia_heroe = Vector3Subtract(partida->heroe.posicion, partida->villano);
+    hacia_heroe.y = 0;
+    float distancia = Vector3Length(hacia_heroe);
+    if (distancia <= .01f)
+        return distancia;
+
+    partida->giro_villano = atan2f(hacia_heroe.x, hacia_heroe.z) * RAD2DEG;
+    if (persigue && partida->aturdido == 0)
     {
-        float paso = fminf(dt,1.0f/120.0f);
-        dt -= paso;
-        p->avance += paso;
-        p->recarga = fmaxf(0,p->recarga-paso);
-        p->invencible = fmaxf(0,p->invencible-paso);
-        float anterior_aturdido = p->aturdido;
-        p->aturdido = fmaxf(0,p->aturdido-paso);
-        if (anterior_aturdido > 0 && p->aturdido == 0) cambiar_expresion(ENOJADO);
-        mover_heroe(p,paso,direccion,salto);
+        float velocidad = nivel_actual(partida->nivel)->velocidad_villano;
+        float parte_del_camino = fminf(1, velocidad * segundos / distancia);
+        partida->villano = Vector3Add(partida->villano, Vector3Scale(hacia_heroe, parte_del_camino));
+        partida->paso_villano += segundos * 9;
+    }
+    return distancia;
+}
+
+// Comprueba el contacto con el Vigilante y las trampas rojas del tramo.
+static void revisar_dano(Partida *partida, bool persigue, float distancia)
+{
+    if (persigue && partida->aturdido == 0 && distancia < .76f && partida->heroe.posicion.y < 1.1f)
+        herir(partida);
+
+    const Nivel *nivel = nivel_actual(partida->nivel);
+    BoundingBox cuerpo = caja_heroe(partida->heroe.posicion);
+    for (int i = 0; i < nivel->total; i++)
+    {
+        Obstaculo obstaculo = nivel->obstaculos[i];
+        if (obstaculo.tipo == TRAMPA && CheckCollisionBoxes(cuerpo, caja_obstaculo(obstaculo, partida->avance)))
+            herir(partida);
+    }
+}
+
+// Lee las teclas que se mantienen presionadas. Normalizar evita correr más en diagonal.
+static Vector3 leer_direccion(void)
+{
+    bool izquierda = IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT);
+    bool derecha = IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT);
+    bool adelante = IsKeyDown(KEY_W) || IsKeyDown(KEY_UP);
+    bool atras = IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN);
+
+    // Con la cámara mirando hacia +Z, la izquierda de la pantalla es +X.
+    return Vector3Normalize((Vector3){izquierda - derecha, 0, adelante - atras});
+}
+
+// Se considera cruzada la meta cuando Shark llega al centro de la puerta.
+static bool cruzo_meta(const Partida *partida)
+{
+    Vector3 posicion = partida->heroe.posicion;
+    return posicion.z >= META && fabsf(posicion.x) < 1.25f;
+}
+
+// Cada vuelta lee el teclado y resuelve movimiento, pulsos, daño y salida, en ese orden.
+Resultado actualizar_partida(Partida *partida, float segundos)
+{
+    Vector3 direccion = leer_direccion();
+    bool salto = IsKeyPressed(KEY_SPACE);
+    float velocidad = IsKeyDown(KEY_LEFT_SHIFT) ? 7.5f : 5.4f;
+    if (IsKeyDown(KEY_F))
+        disparar(partida);
+
+    // Pasos pequeños para que Shark no atraviese una barrera si baja el FPS.
+    while (segundos > 0)
+    {
+        float paso = fminf(segundos, 1.0f / 120.0f);
+        segundos -= paso;
+        avanzar_relojes(partida, paso);
+        mover_heroe(partida, direccion, velocidad, salto, paso);
         salto = false;
 
-        Vector3 distancia = Vector3Subtract(p->heroe.posicion,p->villano);
-        distancia.y = 0;
-        float longitud = Vector3Length(distancia);
-        bool libre = p->nivel < TOTAL_NIVELES-1 || p->sellos < SELLOS;
-        if (longitud > .01f)
-        {
-            p->giro_villano = atan2f(distancia.x,distancia.z) * RAD2DEG;
-            if (libre && p->aturdido == 0)
-            {
-                p->villano = Vector3Add(p->villano, Vector3Scale(distancia,
-                                             fminf(1,nivel_actual(p->nivel)->velocidad_villano*paso/longitud)));
-                p->paso_villano += paso*9;
-            }
-        }
-        actualizar_pulsos(p,paso);
+        bool persigue = partida->nivel < TOTAL_NIVELES - 1 || puerta_cerrada(partida);
+        float distancia = mover_vigilante(partida, persigue, paso);
+        actualizar_pulsos(partida, paso);
+        revisar_dano(partida, persigue, distancia);
 
-        if (libre && p->aturdido == 0 && longitud < .76f && p->heroe.posicion.y < 1.1f) herir(p);
-        const Nivel *n = nivel_actual(p->nivel);
-        for (int i = 0; i < n->total; i++)
+        if (partida->vida <= 0)
+            return PIERDE;
+        if (cruzo_meta(partida))
         {
-            Obstaculo o = n->obstaculos[i];
-            if (o.tipo == TRAMPA && CheckCollisionBoxes(caja_heroe(p->heroe.posicion),
-                caja(centro_obstaculo(o,p->avance),Vector3Scale(o.tamano,.5f)))) herir(p);
-        }
-        if (p->vida <= 0) return PIERDE;
-        if (p->heroe.posicion.z >= META && fabsf(p->heroe.posicion.x) < 1.25f)
-        {
-            if (p->nivel == TOTAL_NIVELES-1) return GANA;
-            p->nivel++;
-            iniciar_nivel(p);
+            if (partida->nivel == TOTAL_NIVELES - 1)
+                return GANA;
+
+            partida->nivel++;
+            iniciar_nivel(partida);
             return SIGUE;
         }
     }
     return SIGUE;
 }
 
-Camera3D camara_partida(const Partida *p, bool mirar_atras)
+// Sigue a Shark desde atrás. Con Q, mira desde el frente hacia el Vigilante.
+Camera3D camara_partida(const Partida *partida, bool mirar_atras)
 {
-    Vector3 h = p->heroe.posicion;
+    Vector3 heroe = partida->heroe.posicion;
+    Camera3D camara = {.up = {0, 1, 0}, .fovy = 54, .projection = CAMERA_PERSPECTIVE};
+
     if (mirar_atras)
-        return (Camera3D){
-            .position = {h.x+1.0f,3.2f+h.y*.3f,h.z+4.7f},
-            .target = {p->villano.x,.9f,fmaxf(h.z-13,fminf(h.z-2,p->villano.z))},
-            .up = {0,1,0}, .fovy = 55, .projection = CAMERA_PERSPECTIVE
-        };
-    return (Camera3D){
-        .position = {h.x*.58f,3.9f+h.y*.45f,h.z-7.9f},
-        .target = {h.x*.78f,.92f+h.y*.55f,h.z+3.3f},
-        .up = {0,1,0}, .fovy = 54, .projection = CAMERA_PERSPECTIVE
-    };
+    {
+        float mira_z = Clamp(partida->villano.z, heroe.z - 13, heroe.z - 2);
+        camara.position = (Vector3){heroe.x + 1.0f, 3.2f + heroe.y * .3f, heroe.z + 4.7f};
+        camara.target = (Vector3){partida->villano.x, .9f, mira_z};
+        camara.fovy = 55;
+    }
+    else
+    {
+        camara.position = (Vector3){heroe.x * .58f, 3.9f + heroe.y * .45f, heroe.z - 7.9f};
+        camara.target = (Vector3){heroe.x * .78f, .92f + heroe.y * .55f, heroe.z + 3.3f};
+    }
+    return camara;
 }
