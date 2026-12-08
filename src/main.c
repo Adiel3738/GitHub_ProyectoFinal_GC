@@ -4,7 +4,7 @@
 #include "raymath.h"
 #include <math.h>
 #include <stdio.h>
-
+//Para el tamaño de la ventana 
 enum { ANCHO = 1080, ALTO = 680, MAX_PANTALLAS = 4 };
 
 typedef enum {
@@ -46,8 +46,9 @@ int main(void)
         CloseWindow();
         return 1;
     }
-
+//guarda el menu en p0 
     Aplicacion aplicacion = {.pantallas = {{MENU}, 1}};
+    //mantiene abierto el juego 
     while (!WindowShouldClose() && !aplicacion.salir)
     {
         float segundos = GetFrameTime();
@@ -60,7 +61,7 @@ int main(void)
     CloseWindow();
     return 0;
 }
-
+//colores usados
 static const Color blanco = {241, 244, 255, 255};
 static const Color claro  = {189, 194, 218, 255};
 static const Color tinta  = { 12,  16,  35, 255};
@@ -72,7 +73,7 @@ static Pantalla pantalla_actual(const PilaPantallas *pila)
     return pila->contenido[pila->cantidad - 1];
 }
 
-// Mira qué pantalla está debajo de la pausa.
+// Mira que pantalla está debajo de la pausa.
 static Pantalla pantalla_anterior(const PilaPantallas *pila)
 {
     if (pila->cantidad > 1)
@@ -98,7 +99,7 @@ static void desapilar(PilaPantallas *pila)
         pila->cantidad--;
 }
 
-// Regresa al menú y limpia los pulsos que queden en la partida.
+// Regresa al menu y limpia los pulsos que queden en la partida.
 static void volver_al_menu(Aplicacion *aplicacion)
 {
     aplicacion->pantallas = (PilaPantallas){{MENU}, 1};
@@ -145,7 +146,7 @@ static void leer_teclas(Aplicacion *aplicacion)
     }
 }
 
-// Avanza la historia o la partida según la pantalla que esté activa.
+// Avanza la historia o la partida segun la pantalla que esté activa.
 static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
 {
     float segundos_juego = fminf(segundos, .075f);
@@ -193,7 +194,7 @@ static void barra(Rectangle rectangulo, float progreso, Color fondo, Color lleno
 static bool boton(Rectangle rectangulo, const char *texto, bool destacado)
 {
     bool raton_encima = CheckCollisionPointRec(GetMousePosition(), rectangulo);
-    Color color = destacado ? menta : (Color){43, 52, 86, 255};
+    Color color = destacado ? menta : (Color){43, 52, 86, 255};// color de los botones 
     DrawRectangleRounded(rectangulo, .22f, 10, raton_encima ? ColorBrightness(color, .2f) : color);
 
     int tamano = rectangulo.height > 40 ? 21 : 17;
@@ -255,42 +256,42 @@ static void dibujar_hud(const Partida *partida)
 }
 
 // Dibuja el fondo del menú y permite iniciar el juego, la historia o salir.
-static void dibujar_menu(Aplicacion *aplicacion)
-{
-    aplicacion->escena.heroe.posicion = (Vector3){1.3f, 0, 8.3f};
-    aplicacion->escena.villano = (Vector3){-.95f, 0, 9.25f};
-    aplicacion->escena.giro_villano = 145;
+                static void dibujar_menu(Aplicacion *aplicacion)
+                {
+                    aplicacion->escena.heroe.posicion = (Vector3){1.3f, 0, 8.3f};
+                    aplicacion->escena.villano = (Vector3){-.95f, 0, 9.25f};
+                    aplicacion->escena.giro_villano = 145;
 
-    Camera3D camara = {
-        .position = {1.6f, 2.35f, 5.0f},
-        .target = {.65f, 1.25f, 9.25f},
-        .up = {0, 1, 0},
-        .fovy = 49,
-        .projection = CAMERA_PERSPECTIVE
-    };
-    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
+                    Camera3D camara = {
+                        .position = {1.6f, 2.35f, 5.0f},
+                        .target = {.65f, 1.25f, 9.25f},
+                        .up = {0, 1, 0},
+                        .fovy = 49,
+                        .projection = CAMERA_PERSPECTIVE
+                    };
+                    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
 
-    DrawRectangleGradientH(0, 0, 780, ALTO, (Color){10, 13, 29, 255}, (Color){10, 13, 29, 0});
-    DrawRectangle(52, 77, 60, 4, menta);
-    DrawText("EL ESCAPE", 52, 100, 69, blanco);
-    DrawText("DE SHARK", 52, 170, 69, menta);
-    DrawText("Cruza tres tramos y despierta antes", 55, 253, 22, claro);
-    DrawText("de que te alcance el Vigilante.", 55, 281, 22, claro);
+                    DrawRectangleGradientH(0, 0, 780, ALTO, (Color){10, 13, 29, 255}, (Color){10, 13, 29, 0});
+                    DrawRectangle(52, 77, 60, 4, menta);
+                    DrawText("EL ESCAPE", 52, 100, 69, blanco);
+                    DrawText("DE SHARK", 52, 170, 69, menta);
+                    DrawText("Cruza tres tramos y despierta antes", 55, 253, 22, claro);
+                    DrawText("de que te alcance el Vigilante.", 55, 281, 22, claro);
 
-    if (boton((Rectangle){55, 337, 306, 50}, "Jugar directo  [Enter]", true) || IsKeyPressed(KEY_ENTER))
-        jugar_directo(aplicacion);
+                    if (boton((Rectangle){55, 337, 306, 50}, "Jugar directo  [Enter]", true) || IsKeyPressed(KEY_ENTER))
+                        jugar_directo(aplicacion);
 
-    if (boton((Rectangle){55, 397, 306, 48}, "Ver historia  [H]", false) || IsKeyPressed(KEY_H))
-    {
-        iniciar_cinematica(&aplicacion->historia);
-        apilar(&aplicacion->pantallas, HISTORIA);
-    }
+                    if (boton((Rectangle){55, 397, 306, 48}, "Ver historia  [H]", false) || IsKeyPressed(KEY_H))
+                    {
+                        iniciar_cinematica(&aplicacion->historia);
+                        apilar(&aplicacion->pantallas, HISTORIA);
+                    }
 
-    if (boton((Rectangle){55, 455, 306, 44}, "Salir", false))
-        aplicacion->salir = true;
+                    if (boton((Rectangle){55, 455, 306, 44}, "Salir", false))
+                        aplicacion->salir = true;
 
-    DrawText("G   Mostrar grafo del rostro", 55, ALTO - 45, 17, claro);
-}
+                    DrawText("G   Mostrar grafo del rostro", 55, ALTO - 45, 17, claro);
+                }
 
 // Dibuja la toma de la cinemática, sus subtítulos y los botones de reproducción.
 static void dibujar_historia(Aplicacion *aplicacion, bool pausa)

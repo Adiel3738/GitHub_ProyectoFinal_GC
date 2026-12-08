@@ -5,7 +5,7 @@
 #define ANCHO_PASILLO 10.0f
 #define META 42.0f
 #define TOTAL_NIVELES 3
-#define VIDA_INICIAL 5
+#define VIDA_INICIAL 3
 #define SELLOS 3
 #define DURACION_RECARGA .64f
 

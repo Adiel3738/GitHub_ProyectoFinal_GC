@@ -21,10 +21,10 @@ static const Obstaculo umbral[] = {
     {{0,.55f,26}, {2.85f,1.1f,1.25f}, MOVIL,-3.15f},
     {{0,.55f,34}, {2.85f,1.1f,1.25f}, MOVIL,3.15f}
 };
-static const Nivel niveles[] = {
-    {"Pasillo dormido", {99,219,228,255}, 3.5f, pasillo, 3},
-    {"Taller de sombras", {255,162,91,255}, 4.0f, taller, 4},
-    {"El umbral", {190,118,255,255}, 4.5f, umbral, 4}
+static const Nivel niveles[] = {//velocidad del villano colores y niveles
+    {"Pasillo dormido",   {99,219,228,255}, 6.0f, pasillo, 3},
+    {"Taller de sombras", {255,162,91,255}, 6.0f, taller, 4},
+    {"El umbral",         {190,118,255,255}, 7.5f, umbral, 4}
 };
 
 // El numero del tramo indica qué grupo de obstáculos usar.
@@ -365,7 +365,7 @@ Resultado actualizar_partida(Partida *partida, float segundos)
 {
     Vector3 direccion = leer_direccion();
     bool salto = IsKeyPressed(KEY_SPACE);
-    float velocidad = IsKeyDown(KEY_LEFT_SHIFT) ? 7.5f : 5.4f;
+    float velocidad = IsKeyDown(KEY_LEFT_SHIFT) ? 8.5f : 6.0f;//VELOCIDAD DE SHARK
     if (IsKeyDown(KEY_F))
         disparar(partida);
 
