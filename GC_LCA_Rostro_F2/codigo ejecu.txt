@@ -1,1 +1,0 @@
-gcc main.c grafo.c archivo.c render.c expresiones.c teclado.c -o rostro.exe -lfreeglut -lopengl32 -lglu32
