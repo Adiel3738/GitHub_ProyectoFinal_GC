@@ -1,5 +1,5 @@
 
-# El escape de Shark
+# El Escape de Shark
 
 Proyecto final de Graficación por Computadora.
 
@@ -51,19 +51,21 @@ ProyectoFinal_GC/
 
 ## Ejecución
 
-Para ejecutar el videojuego en Windows, abrir el archivo (Propuesta de tomada de la IA):
+Para ejecutar el videojuego en Windows, abrir el archivo (Propuesta tomada de la IA):
 
 ```text
 bin/jugar.bat
 ```
-
 ## Compilación
 
-Para compilar nuevamente el proyecto, ejecutar desde la terminal:
+Para compilar nuevamente el proyecto, ejecutar desde la terminal(Idea tambien tomada de la IA):
 
 ```bash
 cmd.exe /c bin/compilar.bat
 ```
+
+Ses busca una compilacion rapida por lo cual decidi tomar esta alternativa
+
 
 Se requiere tener configurado GCC y Raylib 5.5.
 
