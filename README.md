@@ -45,8 +45,11 @@ ProyectoFinal_GC/
 │   ├── escena.h
 │   ├── rostro.c
 │   └── rostro.h
-
-```
+│
+├── assets/
+├── doc/
+├── bin/
+└── README.md
 
 
 ## Ejecución
