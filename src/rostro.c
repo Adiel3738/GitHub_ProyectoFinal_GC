@@ -38,7 +38,7 @@ static const Vector3 gestos[4][CANTIDAD_RASGOS] = {
     [TRISTE]  = {{0,-.05f,0}, {0,-.05f,0}, {0,.04f,0}, {0,.04f,0}}
 };
 
-// Cuenta cuántas caras usan esta arista y en qué sentido.
+// Cuenta cuÃ¡ntas caras usan esta arista y en quÃ© sentido.
 static void registrar_arista(int origen, int destino)
 {
     Arista *arista = origen < destino ? &aristas[origen][destino] : &aristas[destino][origen];
@@ -46,7 +46,7 @@ static void registrar_arista(int origen, int destino)
     arista->sentido += origen < destino ? 1 : -1;
 }
 
-// Guarda un triángulo formado por tres vértices y registra sus tres aristas.
+// Guarda un triÃ¡ngulo formado por tres vÃ©rtices y registra sus tres aristas.
 static bool agregar_cara(int primero, int segundo, int tercero, Color color)
 {
     if (cantidad_caras == MAX_CARAS || primero == segundo || primero == tercero || segundo == tercero) return false;
@@ -57,7 +57,7 @@ static bool agregar_cara(int primero, int segundo, int tercero, Color color)
     return true;
 }
 
-// Agrega una conexión del grafo en la lista de vecinos de un vértice.
+// Agrega una conexiÃ³n del grafo en la lista de vecinos de un vÃ©rtice.
 static bool agregar_vecino(int origen, int destino)
 {
     if (cantidad_vecinos == MAX_VECINOS) return false;
@@ -66,7 +66,7 @@ static bool agregar_vecino(int origen, int destino)
     return true;
 }
 
-// Guarda la posición inicial de un vértice y calcula dónde leer su textura.
+// Guarda la posiciÃ³n inicial de un vÃ©rtice y calcula dÃ³nde leer su textura.
 static int agregar_nodo(const char *nombre, Vector3 posicion, bool frente)
 {
     if (cantidad_nodos == MAX_NODOS) return -1;
@@ -108,7 +108,7 @@ static bool leer_nodos(void)
     return valido;
 }
 
-// Carga los índices de las tres esquinas de cada triángulo frontal.
+// Carga los Ã­ndices de las tres esquinas de cada triÃ¡ngulo frontal.
 static bool leer_caras(void)
 {
     FILE *archivo = fopen("assets/rostro/rostro_triangulos.txt", "r");
@@ -174,7 +174,7 @@ static int buscar_borde(Borde borde[])
             {
                 if (cantidad_borde == MAX_NODOS)
                     return -1;
-                // El orden de los extremos indica hacia dónde mira el triángulo.
+                // El orden de los extremos indica hacia dÃ³nde mira el triÃ¡ngulo.
                 Borde lado = arista.sentido > 0 ? (Borde){primero, segundo} : (Borde){segundo, primero};
                 borde[cantidad_borde] = lado;
                 cantidad_borde++;
@@ -184,7 +184,7 @@ static int buscar_borde(Borde borde[])
     return cantidad_borde;
 }
 
-// Crea una copia más atrás (Z negativa) de cada vértice del borde.
+// Crea una copia mÃ¡s atrÃ¡s (Z negativa) de cada vÃ©rtice del borde.
 static int nodo_del_casco(int original, int copia[])
 {
     if (copia[original] < 0)
@@ -217,7 +217,7 @@ static int validar_cierre(void)
     return total_aristas;
 }
 
-// Une el borde frontal con el casco y cierra atrás con un abanico de triángulos.
+// Une el borde frontal con el casco y cierra atrÃ¡s con un abanico de triÃ¡ngulos.
 static bool cerrar_malla(void)
 {
     Borde borde[MAX_NODOS];
@@ -245,7 +245,7 @@ static bool cerrar_malla(void)
         int segundo = borde[i].segundo;
         int atras_primero = copia[primero];
         int atras_segundo = copia[segundo];
-        // Dos triángulos cubren el lateral y uno cubre una parte de atrás.
+        // Dos triÃ¡ngulos cubren el lateral y uno cubre una parte de atrÃ¡s.
         if (!agregar_cara(segundo, primero, atras_primero, casco) ||
             !agregar_cara(segundo, atras_primero, atras_segundo, casco) ||
             !agregar_cara(atras_segundo, atras_primero, centro, casco))
@@ -261,7 +261,7 @@ static bool cerrar_malla(void)
     return true;
 }
 
-// Recalcula la normal de cada cara y suaviza al combinar las normales de sus vértices.
+// Recalcula la normal de cada cara y suaviza al combinar las normales de sus vÃ©rtices.
 static void calcular_normales(void)
 {
     for (int i = 0; i < cantidad_nodos; i++)
@@ -354,7 +354,7 @@ bool cargar_rostro(void)
     return true;
 }
 
-// Guarda la expresión que vemos como punto de partida para la siguiente.
+// Guarda la expresiÃ³n que vemos como punto de partida para la siguiente.
 void cambiar_expresion(Expresion expresion)
 {
     if (expresion == expresion_actual) return;
@@ -363,7 +363,7 @@ void cambiar_expresion(Expresion expresion)
     tiempo = 0;
 }
 
-// Mueve los vértices del gesto poco a poco y recalcula sus normales.
+// Mueve los vÃ©rtices del gesto poco a poco y recalcula sus normales.
 void animar_rostro(float segundos)
 {
     if (tiempo >= 1) return;
@@ -383,7 +383,7 @@ void dibujar_rostro(Material material)
     DrawMesh(malla, material, MatrixIdentity());
 }
 
-// Dibuja una línea entre cada par de vecinos del grafo.
+// Dibuja una lÃ­nea entre cada par de vecinos del grafo.
 void dibujar_grafo_rostro(void)
 {
     for (int i = 0; i < cantidad_nodos; i++)
@@ -398,7 +398,7 @@ void dibujar_grafo_rostro(void)
         }
 }
 
-// Libera la malla facial de la memoria gráfica.
+// Libera la malla facial de la memoria grÃ¡fica.
 void liberar_rostro(void)
 {
     UnloadMesh(malla);

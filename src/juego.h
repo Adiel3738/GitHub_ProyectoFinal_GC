@@ -1,6 +1,6 @@
 #ifndef JUEGO_H
 #define JUEGO_H
-#include "raylib.h"
+#include <raylib.h>
 
 #define ANCHO_PASILLO 10.0f
 #define META 42.0f

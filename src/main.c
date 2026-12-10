@@ -4,18 +4,18 @@
 #include "raymath.h"
 #include <math.h>
 #include <stdio.h>
-//Para el tamaño de la ventana 
-// El tamaño de la ventana se mide en píxeles. MAX_PANTALLAS limita la capacidad de la pila.
+//Para el tamaÃ±o de la ventana 
+// El tamaÃ±o de la ventana se mide en pÃ­xeles. MAX_PANTALLAS limita la capacidad de la pila.
 enum { ANCHO = 1080, ALTO = 680, MAX_PANTALLAS = 4 };
 
-// Estados que indican qué pantalla debe actualizarse y dibujarse.
+// Estados que indican quÃ© pantalla debe actualizarse y dibujarse.
 typedef enum {
     MENU, HISTORIA, COMBATE, PAUSA, VICTORIA, DERROTA
 } Pantalla;
 
 // Pila de pantallas.
 typedef struct {
-    // El arreglo guarda las pantallas en orden. cantidad indica cuántas estan apiladas.
+    // El arreglo guarda las pantallas en orden. cantidad indica cuÃ¡ntas estan apiladas.
     Pantalla contenido[MAX_PANTALLAS];
     int cantidad;
 } PilaPantallas;
@@ -53,7 +53,7 @@ typedef struct {
 // Prototipo// Procesa controles y avanza el estado de la pantalla activa.
 static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos);
 
-//Prototipo// Dibuja un fotograma según la pantalla que quedó activa.
+//Prototipo// Dibuja un fotograma segÃºn la pantalla que quedÃ³ activa.
 static void dibujar_aplicacion(Aplicacion *aplicacion);
 
 // Abre el juego y repite dos acciones: actualizar datos y dibujar la pantalla.
@@ -62,11 +62,11 @@ int main(void)
     // El antialiasing 4X ayuda a suavizar los bordes y se pide antes de crear la ventana.
     SetConfigFlags(FLAG_MSAA_4X_HINT);
 
-    InitWindow(ANCHO, ALTO, "El escape de Shark");//Definimos el tamaño y nombre de la ventana 
+    InitWindow(ANCHO, ALTO, "El escape de Shark");//Definimos el tamaÃ±o y nombre de la ventana 
     if (!IsWindowReady())//validacion de la creacion de la ventana 
         return 1;
 
-    // Se desactiva la tecla de salida automática para usar Escape como regreso al menú.
+    // Se desactiva la tecla de salida automÃ¡tica para usar Escape como regreso al menÃº.
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);//ponemos los 60 fps 
     if (!cargar_escena())//otra validacion 
@@ -104,14 +104,14 @@ static const Color claro  = {189, 194, 218, 255};
 static const Color tinta  = { 12,  16,  35, 255};
 static const Color menta  = {135, 251, 218, 255};
 
-//proto// La pantalla activa siempre es la última que se agregó a la pila.
+//proto// La pantalla activa siempre es la Ãºltima que se agregÃ³ a la pila.
 static Pantalla pantalla_actual(const PilaPantallas *pila)
 {   //ayuda de ia en esta 
-    // Como el primer índice es cero, la cima está una posición antes de cantidad.
+    // Como el primer Ã­ndice es cero, la cima estÃ¡ una posiciÃ³n antes de cantidad.
     return pila->contenido[pila->cantidad - 1];
 }
 
-// ve que pantalla está debajo de la pausa.
+// ve que pantalla estÃ¡ debajo de la pausa.
 static Pantalla pantalla_anterior(const PilaPantallas *pila)
 {
     if (pila->cantidad > 1)
@@ -155,14 +155,14 @@ static void jugar_directo(Aplicacion *aplicacion)
     iniciar_partida(&aplicacion->partida);
 }
 
-// Indica si estamos viendo la historia o si está en pausa.
+// Indica si estamos viendo la historia o si estÃ¡ en pausa.
 static bool es_historia(const PilaPantallas *pila, Pantalla actual) 
 {
     return actual == HISTORIA ||
            (actual == PAUSA && pantalla_anterior(pila) == HISTORIA);
 }
 
-// Lee las teclas de pausa, regreso al menú y vista del grafo.
+// Lee las teclas de pausa, regreso al menÃº y vista del grafo.
 static void leer_teclas(Aplicacion *aplicacion)
 {
     PilaPantallas *pila = &aplicacion->pantallas; //primero ubicamos la pila y la pantalla actual
@@ -191,10 +191,10 @@ static void leer_teclas(Aplicacion *aplicacion)
     }
 }
 
-// Avanza la historia o la partida segun la pantalla que esté activa.
+// Avanza la historia o la partida segun la pantalla que estÃ© activa.
 static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
 {
-    // Se acota a 0.075 s el tiempo usado por el combate y la animación facial si un cuadro tarda demasiado.
+    // Se acota a 0.075 s el tiempo usado por el combate y la animaciÃ³n facial si un cuadro tarda demasiado.
     //ayuda de IA
     float segundos_juego = fminf(segundos, .075f);
     leer_teclas(aplicacion);//leemos las teclas
@@ -204,7 +204,7 @@ static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
     PilaPantallas *pila = &aplicacion->pantallas;
     Pantalla actual = pantalla_actual(pila);
 
-    // R vuelve al inicio de la historia. Si estaba en pausa, también quita la pausa de la pila.
+    // R vuelve al inicio de la historia. Si estaba en pausa, tambiÃ©n quita la pausa de la pila.
     if (IsKeyPressed(KEY_R) && es_historia(pila, actual))
     {
         iniciar_cinematica(&aplicacion->historia);
@@ -224,7 +224,7 @@ static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
     {   //continua la partida 
         Resultado resultado = actualizar_partida(&aplicacion->partida, segundos_juego);
 
-        // El resultado decide que panel se pone sobre el combate y qué gesto muestra el Vigilante.
+        // El resultado decide que panel se pone sobre el combate y quÃ© gesto muestra el Vigilante.
         if (resultado == GANA || resultado == PIERDE)
         {   //poquito ternario aprendido del doc ceron :)
             apilar(pila, resultado == GANA ? VICTORIA : DERROTA);
@@ -243,7 +243,7 @@ static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
 static void barra(Rectangle rectangulo, float progreso, Color fondo, Color lleno)
 {
     DrawRectangleRec(rectangulo, fondo);//ayuda de AI
-    // Clamp restringe el progreso a 0–1. Por ejemplo, 0.5 pinta la mitad del ancho de la barra.
+    // Clamp restringe el progreso a 0â€“1. Por ejemplo, 0.5 pinta la mitad del ancho de la barra.
     rectangulo.width *= Clamp(progreso, 0, 1);
     if (rectangulo.width > 0)
         DrawRectangleRec(rectangulo, lleno);
@@ -252,22 +252,22 @@ static void barra(Rectangle rectangulo, float progreso, Color fondo, Color lleno
 // Dibuja el boton y devuelve true justo cuando se hace clic.
 static bool boton(Rectangle rectangulo, const char *texto, bool destacado)
 {
-    // El choque del punto del ratón con el rectángulo sirve para detectar si está encima del botón.
+    // El choque del punto del ratÃ³n con el rectÃ¡ngulo sirve para detectar si estÃ¡ encima del botÃ³n.
     bool raton_encima = CheckCollisionPointRec(GetMousePosition(), rectangulo);
     Color color = destacado ? menta : (Color){43, 52, 86, 255};// color de los botones
     DrawRectangleRounded(rectangulo, .22f, 10, raton_encima ? ColorBrightness(color, .2f) : color);
     //cuando esta el mouse encima cambia de color 
 
-    //tamaño del boton
+    //tamaÃ±o del boton
     int tamano = rectangulo.height > 40 ? 21 : 17;
-    //x deja un margen de 15 píxeles desde el borde izquierdo.
+    //x deja un margen de 15 pÃ­xeles desde el borde izquierdo.
     int x = (int)rectangulo.x + 15;
     // Se reparte el espacio sobrante arriba y abajo para centrar verticalmente el texto.
     int y = (int)(rectangulo.y + (rectangulo.height - tamano) * .5f);
-    DrawText(texto, x, y, tamano, destacado ? tinta : blanco);//DrawText() dibuja la etiqueta en esa posición.
-    // Usa texto oscuro (tinta) sobre el botón menta y texto claro (blanco) sobre el azul oscuro.
+    DrawText(texto, x, y, tamano, destacado ? tinta : blanco);//DrawText() dibuja la etiqueta en esa posiciÃ³n.
+    // Usa texto oscuro (tinta) sobre el botÃ³n menta y texto claro (blanco) sobre el azul oscuro.
 
-    //El mouse está encima y acabas de presionar el botón izquierdo
+    //El mouse estÃ¡ encima y acabas de presionar el botÃ³n izquierdo
     return raton_encima && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
@@ -297,7 +297,7 @@ static void dibujar_hud(const Partida *partida)
         DrawRectangleRounded((Rectangle){91 + i * 28, 68, 22, 14}, .28f, 6, color);//dibuja el fondo del panel 
     }
 
-    // La coordenada Z de Shark dividida entre la meta indica cuánto lleva del nivel y esto nos va dando el progreso.
+    // La coordenada Z de Shark dividida entre la meta indica cuÃ¡nto lleva del nivel y esto nos va dando el progreso.
     DrawText("RUTA", 38, 94, 16, claro);
     barra((Rectangle){91, 97, 264, 7}, partida->heroe.posicion.z / META,
           (Color){58, 64, 92, 255}, nivel->acento);
@@ -307,7 +307,7 @@ static void dibujar_hud(const Partida *partida)
     const char *pulso = partida->recarga > 0 ? "PULSO RECARGANDO" : "PULSO LISTO  [F]";
     DrawText(pulso, ANCHO - 222, 38, 16, menta);
 
-    // Como la recarga cuenta hacia cero, se resta de 1 la fracción pendiente para que la barra vaya llenándose.
+    // Como la recarga cuenta hacia cero, se resta de 1 la fracciÃ³n pendiente para que la barra vaya llenÃ¡ndose.
     //Ayuda de AI
     barra((Rectangle){ANCHO - 222, 63, 181, 6}, 1 - partida->recarga / DURACION_RECARGA,
           (Color){51, 60, 89, 255}, menta);
@@ -330,15 +330,15 @@ static void dibujar_hud(const Partida *partida)
     }
 }
 
-// Dibuja el fondo del menú y permite iniciar el juego, la historia o salir.
+// Dibuja el fondo del menÃº y permite iniciar el juego, la historia o salir.
                 static void dibujar_menu(Aplicacion *aplicacion)
                 {
-                    // Posiciones de Shark y el Vigilante solo para la imagen de fondo del menú.
+                    // Posiciones de Shark y el Vigilante solo para la imagen de fondo del menÃº.
                     aplicacion->escena.heroe.posicion = (Vector3){1.3f, 0, 8.3f};
                     aplicacion->escena.villano = (Vector3){-.95f, 0, 9.25f};
                     aplicacion->escena.giro_villano = 145;
 
-                    // La cámara fija del menú se ajusta con posición XYZ, punto de mira XYZ y apertura vertical.
+                    // La cÃ¡mara fija del menÃº se ajusta con posiciÃ³n XYZ, punto de mira XYZ y apertura vertical.
                     //ayuda de ia para las coordenadas
                     Camera3D camara = {
                         .position = {1.6f, 2.35f, 5.0f},
@@ -375,7 +375,7 @@ static void dibujar_hud(const Partida *partida)
                     DrawText("G   Mostrar grafo del rostro", 55, ALTO - 45, 17, claro);
                 }
 
-// Dibuja la toma de la cinemática, sus subtítulos y los botones de reproducción.
+// Dibuja la toma de la cinemÃ¡tica, sus subtÃ­tulos y los botones de reproducciÃ³n.
 static void dibujar_historia(Aplicacion *aplicacion, bool pausa)
 {
     Cinematica *historia = &aplicacion->historia; //
@@ -388,12 +388,12 @@ static void dibujar_historia(Aplicacion *aplicacion, bool pausa)
     DrawRectangle(0, ALTO - 140, ANCHO, 140, tinta);
     DrawText("HISTORIA", 27, 15, 18, menta);
 
-    // La división entre 60 da los minutos y el residuo da los segundos para el reloj mm:ss.
+    // La divisiÃ³n entre 60 da los minutos y el residuo da los segundos para el reloj mm:ss.
     int segundos = (int)historia->total;
     //contador de tiempo de la cinematica 
     DrawText(TextFormat("%02d:%02d / 01:36", segundos / 60, segundos % 60),
              ANCHO - 163, 15, 18, claro);
-    // La barra se llena con la proporción entre el tiempo reproducido y la duración de la historia.
+    // La barra se llena con la proporciÃ³n entre el tiempo reproducido y la duraciÃ³n de la historia.
     //ayuda de IA
     barra((Rectangle){0, 48, ANCHO, 3}, historia->total / DURACION_CINE, Fade(claro, .22f), menta);
     dibujar_texto_centrado(subtitulo_cine(historia), ALTO - 117, 21, blanco);
@@ -422,7 +422,7 @@ static void dibujar_historia(Aplicacion *aplicacion, bool pausa)
     if (boton((Rectangle){632, ALTO - 54, 100, 36}, "Salir", false))
         volver_al_menu(aplicacion);
 
-    // Durante el último segundo se aumenta la opacidad de una capa oscura para cerrar la historia.
+    // Durante el Ãºltimo segundo se aumenta la opacidad de una capa oscura para cerrar la historia.
     //detalles que me agrego la IA  y me gusto (oscurece y luego sale la partida)
     if (historia->total > DURACION_CINE - 1 && !pausa)
         DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, Clamp(historia->total - DURACION_CINE + 1, 0, 1)));
@@ -470,7 +470,7 @@ static void dibujar_panel_partida(Aplicacion *aplicacion, Pantalla actual)
         volver_al_menu(aplicacion);
 }
 
-// Dibuja el tramo con su cámara y después coloca el HUD en 2D.
+// Dibuja el tramo con su cÃ¡mara y despuÃ©s coloca el HUD en 2D.
 static void dibujar_partida(Aplicacion *aplicacion, Pantalla actual)
 {
 
@@ -494,7 +494,7 @@ static void dibujar_partida(Aplicacion *aplicacion, Pantalla actual)
 // Dibuja un fotograma de la pantalla activa y lo presenta en la ventana.
 static void dibujar_aplicacion(Aplicacion *aplicacion)
 {
-    //Consulta cuál es la pantalla activa
+    //Consulta cuÃ¡l es la pantalla activa
     Pantalla actual = pantalla_actual(&aplicacion->pantallas);
 
     // BeginDrawing y EndDrawing enmarcan todo el dibujo del fotograma.
@@ -502,7 +502,7 @@ static void dibujar_aplicacion(Aplicacion *aplicacion)
     //como en open gl
     ClearBackground((Color){17, 20, 40, 255});
     
-    //Elige qué función de dibujo usar
+    //Elige quÃ© funciÃ³n de dibujo usar
     if (actual == MENU)
         dibujar_menu(aplicacion);
     else if (es_historia(&aplicacion->pantallas, actual))
@@ -512,4 +512,3 @@ static void dibujar_aplicacion(Aplicacion *aplicacion)
 
     EndDrawing();
 }
-
