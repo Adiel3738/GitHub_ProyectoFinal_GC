@@ -1,514 +1,573 @@
-#include "cinematica.h"
-#include "escena.h"
 #include "rostro.h"
-#include "raymath.h"
-#include <math.h>
+#include <raymath.h>
 #include <stdio.h>
-//Para el tamaño de la ventana 
-// El tamaño de la ventana se mide en píxeles. MAX_PANTALLAS limita la capacidad de la pila.
-enum { ANCHO = 1080, ALTO = 680, MAX_PANTALLAS = 4 };
+#include <string.h>
 
-// Estados que indican qué pantalla debe actualizarse y dibujarse.
-typedef enum {
-    MENU, HISTORIA, COMBATE, PAUSA, VICTORIA, DERROTA
-} Pantalla;
+//Traducido de Open Gl a Raylib con Gemini
 
-// Pila de pantallas.
+
+//definimos Limites de almacenamiento
+#define MAX_NODOS 256
+#define MAX_CARAS 600
+#define MAX_VECINOS (MAX_CARAS * 3)
+
+//Estructura del vertice
 typedef struct {
-    // El arreglo guarda las pantallas en orden. cantidad indica cuántas estan apiladas.
-    Pantalla contenido[MAX_PANTALLAS];
-    int cantidad;
-} PilaPantallas;
+    char nombre[32];
+    Vector3 base, actual, normal;
+    Vector2 coordenada_textura;
+    int vecinos;
+    bool frente;
+} Vertice;
 
-// Guarda el estado general del juego entre un fotograma y el siguiente.
+//estructuras del grafo y la malla
+typedef struct { int destino, siguiente; } Vecino;
+typedef struct { int vertices[3]; Color color; Vector3 normal; } Cara;
+typedef struct { unsigned char usos; signed char sentido; bool original; } Arista;
+
+//arreglos de la malla y el grafo
+static Vertice nodos[MAX_NODOS];
+static Cara caras[MAX_CARAS];
+static Vecino vecinos[MAX_VECINOS];
+static Arista aristas[MAX_NODOS][MAX_NODOS];
+static int cantidad_nodos, cantidad_caras, cantidad_vecinos;
+
+//control de las expresiones faciales
+enum { CANTIDAD_RASGOS = 4 };
+static int rasgos[CANTIDAD_RASGOS];
+static Vector3 inicio_expresion[CANTIDAD_RASGOS];
+
+//estado de la animacion y malla
+static Expresion expresion_actual = NEUTRO;
+static float tiempo = 1.0f;
+static Mesh malla;
+
+//Emociones 
+static const Vector3 gestos[4][CANTIDAD_RASGOS] = {
+    [FELIZ]   = {{-.02f,.055f,0}, {.02f,.055f,0}, {0,.01f,0}, {0,.01f,0}},
+    [ENOJADO] = {{.01f,-.02f,0}, {-.01f,-.02f,0}, {.015f,-.043f,.01f}, {-.015f,-.043f,.01f}},
+    [TRISTE]  = {{0,-.05f,0}, {0,-.05f,0}, {0,.04f,0}, {0,.04f,0}}
+};
+
+
+// Registra cuantos triangulos comparten una arista y en que sentido la recorren.
+static void registrar_arista(int origen, int destino)
+{
+    Arista *arista = origen < destino ? &aristas[origen][destino] : &aristas[destino][origen];
+    arista->usos++;
+    arista->sentido += origen < destino ? 1 : -1;
+}
+
+
+// Agregamos un triangulo con sus 3 vertices y guardamos sus aristas.
+static bool agregar_cara(int primero, int segundo, int tercero, Color color)
+{
+    //revisamos que haya espacio y que los vertices sean diferentes.
+    if (cantidad_caras == MAX_CARAS || primero == segundo || primero == tercero || segundo == tercero) return false;
+    //Guardamos el triangulo
+    caras[cantidad_caras++] = (Cara){{primero, segundo, tercero}, color, {0, 0, 0}};
+    //Guardamos las conexiones que forman los lados del triangulo.
+    registrar_arista(primero, segundo);
+    registrar_arista(segundo, tercero);
+    registrar_arista(tercero, primero);
+    return true;
+}
+
+ //Agrega una conexion del grafo en la lista de vecinos de un vertice
+static bool agregar_vecino(int origen, int destino)
+{
+    // Revisamos que todavia haya espacio para guardar otro vecino.
+    if (cantidad_vecinos == MAX_VECINOS) return false;
+    
+    // Guardamos el nuevo vecino y lo enlazamos con el anterior.
+    vecinos[cantidad_vecinos] = (Vecino){destino, nodos[origen].vecinos};
+    
+    // Dejamos el nuevo vecino al inicio y aumentamos el contador.
+    nodos[origen].vecinos = cantidad_vecinos++;
+    return true;
+}
+
+// Guarda la posicion inicial de un vertice y calcula donde leer su textura.
+static int agregar_nodo(const char *nombre, Vector3 posicion, bool frente)
+{
+    //Revisamos que haya espacio
+    if (cantidad_nodos == MAX_NODOS) return -1;
+    int i = cantidad_nodos++;
+    
+    // Guardamos el nombre y la posicion original del vertice.
+    snprintf(nodos[i].nombre, sizeof(nodos[i].nombre), "%s", nombre);
+    nodos[i].actual = nodos[i].base = posicion;
+    
+    // Calculamos las coordenadas UV para colocar la textura del rostro.
+    nodos[i].coordenada_textura = (Vector2){.5f + posicion.x * .9f, .5f - (posicion.y - .1f) * .9f};
+    
+    // El nodo empieza sin vecinos y guardamos si pertenece al frente.
+    nodos[i].vecinos = -1;
+    nodos[i].frente = frente;
+    return i;
+}
+
+
+
+// da color a detalles como los labios, ojos y cejas.
+static Color color_region(int pintar, const char *region)
+{
+    // Si pintar esta activo usamos blanco como color base.
+    if (pintar) return WHITE;
+
+    //Asignamos el color de cada region
+    if (!strcmp(region, "Labios")) return (Color){152, 54, 89, 255};
+    if (!strcmp(region, "CejaIzq") || !strcmp(region, "CejaDer")) return (Color){67, 45, 79, 255};
+    if (!strcmp(region, "OjoIzq") || !strcmp(region, "OjoDer")) return (Color){69, 48, 102, 255};
+    
+    //Color base para las demas regiones del rostro.
+    return (Color){156, 105, 98, 255};
+}
+
+// Carga los nombres y posiciones XYZ del rostro de las fases anteriores.
+static bool leer_nodos(void)
+{
+    // Abrimos el archivo donde tenemos guardados los vertices del rostro.
+    FILE *archivo = fopen("assets/rostro/rostro_nodos.txt", "r");
+    if (!archivo) return false;
+
+    //Leemos cuantos vertices contiene el archivo y validamos la cantidad.
+    int cantidad = 0;
+    bool valido = fscanf(archivo, "%d", &cantidad) == 1 && cantidad > 0 && cantidad < MAX_NODOS;
+    
+    // Recorremos el archivo mientras los datos sean validos.
+    for (int i = 0; valido && i < cantidad; i++)
+    {
+        Vector3 posicion;
+        char nombre[32];
+        int indice;
+        // Leemos el indice, nombre y coordenadas XYZ de cada vertice.
+        valido = fscanf(archivo, "%d %31s %f %f %f", &indice, nombre, &posicion.x, &posicion.y, &posicion.z) == 5
+             && indice == i && agregar_nodo(nombre, posicion, true) >= 0;
+    }
+    // Cerramos el archivo y devolvemos si la carga fue correcta.
+    fclose(archivo);
+    return valido;
+}
+
+// Carga los indices de las tres esquinas de cada triangulo frontal.
+static bool leer_caras(void)
+{
+    // Abrimos el archivo donde tenemos guardados los triangulos del rostro.
+    FILE *archivo = fopen("assets/rostro/rostro_triangulos.txt", "r");
+    if (!archivo) return false;
+    // Obtenemos la cantidad de triangulos y revisamos que sea valida.
+    int cantidad = 0;
+    bool valido = fscanf(archivo, "%d", &cantidad) == 1 && cantidad > 0 && cantidad < MAX_CARAS;
+
+    //Recorremos y leemos los tri�ngulos
+    for (int i = 0; valido && i < cantidad; i++)
+    {
+        int primero, segundo, tercero, pintar;
+        char region[32];
+        valido = fscanf(archivo, "%d %d %d %d %31s", &primero, &segundo, &tercero, &pintar, region) == 5 &&
+
+
+            // Revisamos que los 3 vertices del triangulo existan.
+             primero >= 0 && segundo >= 0 && tercero >= 0 && primero < cantidad_nodos && segundo < cantidad_nodos && tercero < cantidad_nodos &&
+             
+             // Agregamos la cara y le damos su color dependiendo de la region.
+             agregar_cara(primero, segundo, tercero, color_region(pintar, region));
+    }
+    //Cerramos el archivo
+    fclose(archivo);
+    return valido;
+}
+
+
+// Carga los vecinos del grafo original y comprueba que formen parte de la malla.
+static bool leer_conexiones(void)
+{
+    // Abrimos el archivo donde guardamos las conexiones entre vertices.
+    FILE *archivo = fopen("assets/rostro/rostro_conexiones.txt", "r");
+    if (!archivo) return false;
+
+    //Leemos la cantidad de conexiones
+    int cantidad = 0;
+    bool valido = fscanf(archivo, "%d", &cantidad) == 1 && cantidad > 0 && cantidad <= MAX_VECINOS / 2;
+    for (int i = 0; valido && i < cantidad; i++)
+    {
+        int primero, segundo;
+        // Revisamos que los vertices de la conexion existan y sean diferentes.
+        if (fscanf(archivo, "%d %d", &primero, &segundo) != 2 || primero < 0 || segundo < 0 ||
+            primero >= cantidad_nodos || segundo >= cantidad_nodos || primero == segundo)
+        {
+            valido = false;
+            break;
+        }
+
+        //Dejamos primero el indice menor para buscar la arista.
+        if (primero > segundo) { int temporal = primero; primero = segundo; segundo = temporal; }
+
+
+        Arista *arista = &aristas[primero][segundo];
+        
+        //Revisamos que la arista exista y agregamos la conexion en ambos sentidos.
+        valido = arista->usos > 0 && !arista->original && agregar_vecino(primero, segundo) && agregar_vecino(segundo, primero);
+        arista->original = valido;
+    }
+
+    //cerramos el archivo 
+    fclose(archivo);
+    return valido;
+}
+
+// Guarda los dos vertices que forman una arista del contorno del rostro.
 typedef struct {
+    int primero;
+    int segundo;
+} Borde;
 
-    // Guarda la partida que esta jugando el usuario. Aqui se actualizan
-    // la posicion de Shark, las vidas, los pulsos y el nivel actual.
-    Partida partida;
-
-    // Guarda las posiciones de los personajes para dibujar el fondo del
-    // menu y la cinematica sin modificar los datos de la partida.
-    Partida escena;
-
-    // Guarda la cola de tomas, el tiempo transcurrido y la opcion
-    // de dialogo que el jugador eligio durante la cinematica.
-    Cinematica historia;
-
-    // Guarda las pantallas apiladas. La de arriba es la pantalla activa.
-    // Al quitar PAUSA, vuelve a quedar activa la pantalla anterior.
-    PilaPantallas pantallas;
-
-    // Cuando vale true, el ciclo principal termina y el juego se cierra.
-    bool salir;
-
-    // Se alterna con la tecla G. Cuando vale true, se dibujan las
-    // conexiones entre los vertices del rostro del Vigilante.
-    bool mostrar_grafo;
-
-} Aplicacion;
-
-
-
-// Prototipo// Procesa controles y avanza el estado de la pantalla activa.
-static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos);
-
-//Prototipo// Dibuja un fotograma según la pantalla que quedó activa.
-static void dibujar_aplicacion(Aplicacion *aplicacion);
-
-// Abre el juego y repite dos acciones: actualizar datos y dibujar la pantalla.
-int main(void)
+// En la cara frontal, los pares usados una sola vez pertenecen al contorno.
+static int buscar_borde(Borde borde[])
 {
-    // El antialiasing 4X ayuda a suavizar los bordes y se pide antes de crear la ventana.
-    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    // Recorremos todas las posibles conexiones entre los vertices.
+    int cantidad_borde = 0;
 
-    InitWindow(ANCHO, ALTO, "El escape de Shark");//Definimos el tamaño y nombre de la ventana 
-    if (!IsWindowReady())//validacion de la creacion de la ventana 
-        return 1;
 
-    // Se desactiva la tecla de salida automática para usar Escape como regreso al menú.
-    SetExitKey(KEY_NULL);
-    SetTargetFPS(60);//ponemos los 60 fps 
-    if (!cargar_escena())//otra validacion 
+    for (int primero = 0; primero < cantidad_nodos; primero++)
     {
-        fprintf(stderr, "No se pudo cargar el juego. Ejecuta desde la carpeta que contiene assets.\n");
-        liberar_escena();
-        CloseWindow();//todo esto sino se carga la esena
-        return 1;
+        for (int segundo = primero + 1; segundo < cantidad_nodos; segundo++)
+        {
+            //ignoramos las aristas que no existen
+            Arista arista = aristas[primero][segundo];
+            if (arista.usos == 0)
+                continue;
+
+            //validamos que la arista sea correcta
+            if (!arista.original || arista.usos > 2 || (arista.usos == 2 && arista.sentido != 0))
+                return -1;
+
+            //identificamos las aristas del contorno
+            if (arista.usos == 1)
+            {
+                if (cantidad_borde == MAX_NODOS)
+                    return -1;
+
+                // Guardamos los vertices del borde respetando el sentido de la arista.
+                Borde lado = arista.sentido > 0 ? (Borde){primero, segundo} : (Borde){segundo, primero};
+                borde[cantidad_borde] = lado;
+                cantidad_borde++;
+            }
+        }
     }
+    //devolvemos la cantidad de bordes
+    return cantidad_borde;
+}
 
-    //si todo sale bien se apila el menu en la p0 de nuestro arreglo
-    Aplicacion aplicacion = {.pantallas = {{MENU}, 1}};
-
-    //mantiene abierto el juego checando las teclas de salida 
-    while (!WindowShouldClose() && !aplicacion.salir)
+// crea un nuevo vertice en la parte trasera de la cabeza a partir de un v�rtice del contorno frontal.
+static int nodo_del_casco(int original, int copia[])
+{
+    // Revisamos si ya creamos una copia de este vertice.
+    if (copia[original] < 0)
     {
-        // GetFrameTime entrega el tiempo en segundos desde el fotograma anterior.
-        float segundos = GetFrameTime();
-        //actualiza nuestra app con ese tiempo obteido 
-        actualizar_aplicacion(&aplicacion, segundos);
-        //dibuja el fotograma de la app 
-        dibujar_aplicacion(&aplicacion);
+        //Obtenemos la posici�n original
+        Vector3 punto = nodos[original].base;
+
+        //Calculamos la posicion trasera
+        Vector3 atras = {punto.x * .88f, .1f + (punto.y - .1f) * .9f, -.32f};
+       
+        // Agregamos el vertice del casco y guardamos su indice
+        copia[original] = agregar_nodo("Casco", atras, false);
     }
-    //liberacion de recursos y cierre de ventanas 
-    limpiar_pulsos(&aplicacion.partida);
-    liberar_escena();
-    CloseWindow();
-    return 0;
+
+    //Devolvemos el indice
+    return copia[original];
 }
 
-//colores usados
-// Cada color tiene rojo, verde, azul y opacidad entre 0 y 255. Menta resalta las acciones principales.
-static const Color blanco = {241, 244, 255, 255};
-static const Color claro  = {189, 194, 218, 255};
-static const Color tinta  = { 12,  16,  35, 255};
-static const Color menta  = {135, 251, 218, 255};
-
-//proto// La pantalla activa siempre es la última que se agregó a la pila.
-static Pantalla pantalla_actual(const PilaPantallas *pila)
-{   //ayuda de ia en esta 
-    // Como el primer índice es cero, la cima está una posición antes de cantidad.
-    return pila->contenido[pila->cantidad - 1];
-}
-
-// ve que pantalla está debajo de la pausa.
-static Pantalla pantalla_anterior(const PilaPantallas *pila)
+// Una malla cerrada comparte cada arista entre dos caras con sentidos opuestos.
+static int validar_cierre(void)
 {
-    if (pila->cantidad > 1)
-        return pila->contenido[pila->cantidad - 2];
+    // Contador de todas las aristas de la malla.
+    int total_aristas = 0;
 
-    return MENU;
-}
-
-// Agrega una pantalla encima de la que se esta mostrando, un push
-static void apilar(PilaPantallas *pila, Pantalla pantalla)
-{
-    if (pila->cantidad < MAX_PANTALLAS)
+    // Recorremos las conexiones entre los vertices.
+    for (int primero = 0; primero < cantidad_nodos; primero++)
     {
-        pila->contenido[pila->cantidad] = pantalla;
-        // Se escribe en el primer indice libre y luego se actualiza la cima de la pila.
-        pila->cantidad++;
-    }
-}
+        for (int segundo = primero + 1; segundo < cantidad_nodos; segundo++)
+        {
+            Arista arista = aristas[primero][segundo];
 
-// Quita la pantalla de arriba para regresar a la anterior, un pop
-static void desapilar(PilaPantallas *pila)
-{
-    // El meni se conserva en la base. Bajar cantidad deja visible la pantalla de abajo.
-    if (pila->cantidad > 1)
-        pila->cantidad--;
-}
+            // Si ningun triangulo usa esta arista, pasamos a la siguiente.
+            if (arista.usos == 0)
+                continue;
 
-//Regresa al menu y limpia los pulsos que queden en la partida.
-static void volver_al_menu(Aplicacion *aplicacion)
-{
-    aplicacion->pantallas = (PilaPantallas){{MENU}, 1};
-    limpiar_pulsos(&aplicacion->partida);
-    cambiar_expresion(NEUTRO);
-}
+            // Revisamos que la arista tenga 2 caras con sentidos opuestos.
+            if (arista.usos != 2 || arista.sentido != 0)
+                return -1;
 
+            // Si es una arista nueva, la agregamos al grafo en ambos sentidos.
+            if (!arista.original && (!agregar_vecino(primero, segundo) ||
+                                     !agregar_vecino(segundo, primero)))
+                return -1;
 
-// Abre combate e inicia una partida desde el primer nivel, accion de nuestro boton de jugar desde 0
-static void jugar_directo(Aplicacion *aplicacion)
-{
-    aplicacion->pantallas = (PilaPantallas){{MENU, COMBATE}, 2};
-    iniciar_partida(&aplicacion->partida);
-}
-
-// Indica si estamos viendo la historia o si está en pausa.
-static bool es_historia(const PilaPantallas *pila, Pantalla actual) 
-{
-    return actual == HISTORIA ||
-           (actual == PAUSA && pantalla_anterior(pila) == HISTORIA);
-}
-
-// Lee las teclas de pausa, regreso al menú y vista del grafo.
-static void leer_teclas(Aplicacion *aplicacion)
-{
-    PilaPantallas *pila = &aplicacion->pantallas; //primero ubicamos la pila y la pantalla actual
-    Pantalla actual = pantalla_actual(pila);
-
-    if (IsKeyPressed(KEY_G))//establesemos G alterna el grafo del rostro
-        aplicacion->mostrar_grafo = !aplicacion->mostrar_grafo;
-    //Si mostrar_grafo estaba en false, pasa a true y se muestran las conexiones del rostro
-    //Si estaba en true, pasa a false y se ocultan.
-
-    // simplemente comprubo que este en otra ventanda diferente a menu para que me lleve al menu ESC
-    if (IsKeyPressed(KEY_ESCAPE) && actual != MENU)
-    {
-        volver_al_menu(aplicacion);
-        return;
-    }
-
-    //si estamos en historia o combate al presionar p la pantalla de pausa se pone como cima en la pil
-    //si no se desapila y se pone en la cima la pantalla anterior
-    if (IsKeyPressed(KEY_P))
-    {
-        if (actual == HISTORIA || actual == COMBATE)
-            apilar(pila, PAUSA);
-        else if (actual == PAUSA)
-            desapilar(pila);
-    }
-}
-
-// Avanza la historia o la partida segun la pantalla que esté activa.
-static void actualizar_aplicacion(Aplicacion *aplicacion, float segundos)
-{
-    // Se acota a 0.075 s el tiempo usado por el combate y la animación facial si un cuadro tarda demasiado.
-    //ayuda de IA
-    float segundos_juego = fminf(segundos, .075f);
-    leer_teclas(aplicacion);//leemos las teclas
-
-
-    //consultamos la pantalla actual
-    PilaPantallas *pila = &aplicacion->pantallas;
-    Pantalla actual = pantalla_actual(pila);
-
-    // R vuelve al inicio de la historia. Si estaba en pausa, también quita la pausa de la pila.
-    if (IsKeyPressed(KEY_R) && es_historia(pila, actual))
-    {
-        iniciar_cinematica(&aplicacion->historia);
-        if (actual == PAUSA)
-            desapilar(pila);
-    }
-
-    //si actual es Historia 
-
-    if (actual == HISTORIA)
-    {   //movemos el cronometro y al terminar inicia el juego
-        if (avanzar_cinematica(&aplicacion->historia, segundos))
-            jugar_directo(aplicacion);
-    }
-    //si no, actual es combate 
-    else if (actual == COMBATE)
-    {   //continua la partida 
-        Resultado resultado = actualizar_partida(&aplicacion->partida, segundos_juego);
-
-        // El resultado decide que panel se pone sobre el combate y qué gesto muestra el Vigilante.
-        if (resultado == GANA || resultado == PIERDE)
-        {   //poquito ternario aprendido del doc ceron :)
-            apilar(pila, resultado == GANA ? VICTORIA : DERROTA);
-            //cambiamos las expreciones del villano 
-            cambiar_expresion(resultado == GANA ? TRISTE : FELIZ);
+            // Aumentamos la cantidad de aristas validas.
+            total_aristas++;
         }
     }
 
-    //ayuda de IA Limita a 0.075 s el avance del combate y la animacion facial por fotograma.
-    if (pantalla_actual(pila) != PAUSA)
-        animar_rostro(segundos_juego);
+    return total_aristas;
 }
 
-
-// Pinta el fondo y lo rellena segun un progreso entre cero y uno
-static void barra(Rectangle rectangulo, float progreso, Color fondo, Color lleno)
+// Une el borde frontal con el casco y cierra atrs con un abanico de triangulos.
+static bool cerrar_malla(void)
 {
-    DrawRectangleRec(rectangulo, fondo);//ayuda de AI
-    // Clamp restringe el progreso a 0–1. Por ejemplo, 0.5 pinta la mitad del ancho de la barra.
-    rectangulo.width *= Clamp(progreso, 0, 1);
-    if (rectangulo.width > 0)
-        DrawRectangleRec(rectangulo, lleno);
-}
+    // Buscamos todas las aristas que forman el borde del rostro.
+    Borde borde[MAX_NODOS];
+    int cantidad_borde = buscar_borde(borde);
+    if (cantidad_borde <= 0)
+        return false;
 
-// Dibuja el boton y devuelve true justo cuando se hace clic.
-static bool boton(Rectangle rectangulo, const char *texto, bool destacado)
-{
-    // El choque del punto del ratón con el rectángulo sirve para detectar si está encima del botón.
-    bool raton_encima = CheckCollisionPointRec(GetMousePosition(), rectangulo);
-    Color color = destacado ? menta : (Color){43, 52, 86, 255};// color de los botones
-    DrawRectangleRounded(rectangulo, .22f, 10, raton_encima ? ColorBrightness(color, .2f) : color);
-    //cuando esta el mouse encima cambia de color 
+    // inicializamos el arreglo que guarda las copias de los vertices.
+    int copia[MAX_NODOS];
+    for (int i = 0; i < cantidad_nodos; i++)
+        copia[i] = -1;
 
-    //tamaño del boton
-    int tamano = rectangulo.height > 40 ? 21 : 17;
-    //x deja un margen de 15 píxeles desde el borde izquierdo.
-    int x = (int)rectangulo.x + 15;
-    // Se reparte el espacio sobrante arriba y abajo para centrar verticalmente el texto.
-    int y = (int)(rectangulo.y + (rectangulo.height - tamano) * .5f);
-    DrawText(texto, x, y, tamano, destacado ? tinta : blanco);//DrawText() dibuja la etiqueta en esa posición.
-    // Usa texto oscuro (tinta) sobre el botón menta y texto claro (blanco) sobre el azul oscuro.
-
-    //El mouse está encima y acabas de presionar el botón izquierdo
-    return raton_encima && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-}
-
-// Mide el texto para colocarlo en el centro horizontal de la ventana.
-static void dibujar_texto_centrado(const char *texto, int y, int tamano, Color color)
-{
-    int x = (ANCHO - MeasureText(texto, tamano)) / 2;
-    DrawText(texto, x, y, tamano, color);
-}
-
-// Pone encima de la escena la vida, el nivel, la ruta y el estado del pulso.
-static void dibujar_hud(const Partida *partida)
-{
-    const Nivel *nivel = nivel_actual(partida->nivel);//obtiene el nivel 
-
-    DrawRectangleRounded((Rectangle){23, 22, 355, 104}, .17f, 10, Fade(tinta, .91f));// dibuja el fondo del panel
-
-    DrawText(TextFormat("Nivel %d / %d   %s", partida->nivel + 1, TOTAL_NIVELES, nivel->nombre),
-             37, 34, 21, blanco);//arma el texto que DrawText() dibuja.
-
-    DrawText("VIDA", 38, 69, 16, claro);////arma el texto que DrawText() dibuja.
-
-    // Se dibuja una marca por vida inicial. Las vidas que quedan tienen el color rosa.
-    for (int i = 0; i < VIDA_INICIAL; i++)
-    {   //indicadores de vida 
-        Color color = partida->vida > i ? (Color){255, 120, 153, 255} : (Color){62, 65, 96, 255};
-        DrawRectangleRounded((Rectangle){91 + i * 28, 68, 22, 14}, .28f, 6, color);//dibuja el fondo del panel 
+    // Creamos las copias de los vertices que forman el contorno.
+    for (int i = 0; i < cantidad_borde; i++)
+    {
+        if (nodo_del_casco(borde[i].primero, copia) < 0 || nodo_del_casco(borde[i].segundo, copia) < 0)
+            return false;
     }
 
-    // La coordenada Z de Shark dividida entre la meta indica cuánto lleva del nivel y esto nos va dando el progreso.
-    DrawText("RUTA", 38, 94, 16, claro);
-    barra((Rectangle){91, 97, 264, 7}, partida->heroe.posicion.z / META,
-          (Color){58, 64, 92, 255}, nivel->acento);
+    // Creamos un vertice central para terminar de cerrar el casco.
+    int centro = agregar_nodo("CascoCentro", (Vector3){0, .1f, -.48f}, false);
+    if (centro < 0)
+        return false;
 
-    //indicador del pulso listo Ayuda de IA
-    DrawRectangleRounded((Rectangle){ANCHO - 237, 23, 212, 92}, .17f, 10, Fade(tinta, .91f));
-    const char *pulso = partida->recarga > 0 ? "PULSO RECARGANDO" : "PULSO LISTO  [F]";
-    DrawText(pulso, ANCHO - 222, 38, 16, menta);
-
-    // Como la recarga cuenta hacia cero, se resta de 1 la fracción pendiente para que la barra vaya llenándose.
-    //Ayuda de AI
-    barra((Rectangle){ANCHO - 222, 63, 181, 6}, 1 - partida->recarga / DURACION_RECARGA,
-          (Color){51, 60, 89, 255}, menta);
-
-
-    if (partida->nivel == TOTAL_NIVELES - 1) //indicadores de los sellos 
-        DrawText(TextFormat("SELLOS ROTOS  %d / %d", partida->sellos, SELLOS), ANCHO - 222, 82, 16, blanco);
-    else //si aun no estamos en el ultimo nivel nos muestra algunos mensajes 
-        DrawText(partida->aturdido > 0 ? "Vigilante aturdido" : "Vigilante en persecucion",
-                 ANCHO - 222, 82, 15, claro);
-
-    DrawRectangle(0, ALTO - 38, ANCHO, 38, Fade(tinta, .92f)); //indicadores de los controless
-    dibujar_texto_centrado("WASD / Flechas   Mover   |   Espacio   Saltar   |   F   Pulso   |   Q   Mirar atras   |   P   Pausa",
-             ALTO - 26, 16, claro);
-
-    if (partida->puerta_aviso && puerta_cerrada(partida))
+    //Definimos el color del casco
+    Color casco = {125, 77, 208, 255};
+    for (int i = 0; i < cantidad_borde; i++)
     {
-        DrawRectangle(ANCHO / 2 - 231, 134, 462, 37, Fade(tinta, .92f));//mensaje de puerta cerrada 
-        dibujar_texto_centrado("Lanza pulsos al Vigilante para abrir el umbral.", 144, 18, blanco);
-    }
-}
-
-// Dibuja el fondo del menú y permite iniciar el juego, la historia o salir.
-                static void dibujar_menu(Aplicacion *aplicacion)
-                {
-                    // Posiciones de Shark y el Vigilante solo para la imagen de fondo del menú.
-                    aplicacion->escena.heroe.posicion = (Vector3){1.3f, 0, 8.3f};
-                    aplicacion->escena.villano = (Vector3){-.95f, 0, 9.25f};
-                    aplicacion->escena.giro_villano = 145;
-
-                    // La cámara fija del menú se ajusta con posición XYZ, punto de mira XYZ y apertura vertical.
-                    //ayuda de ia para las coordenadas
-                    Camera3D camara = {
-                        .position = {1.6f, 2.35f, 5.0f},
-                        .target = {.65f, 1.25f, 9.25f},
-                        .up = {0, 1, 0},
-                        .fovy = 49,
-                        .projection = CAMERA_PERSPECTIVE
-                    };
-                    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
-
-                    // texto mostrado en el incio de la partida 
-                    DrawRectangleGradientH(0, 0, 780, ALTO, (Color){10, 13, 29, 255}, (Color){10, 13, 29, 0});
-                    DrawRectangle(52, 77, 60, 4, menta);
-                    DrawText("EL ESCAPE", 52, 100, 69, blanco);
-                    DrawText("DE SHARK", 52, 170, 69, menta);
-                    DrawText("Cruza tres tramos y despierta antes", 55, 253, 22, claro);
-                    DrawText("de que te alcance el Vigilante.", 55, 281, 22, claro);
-
-                    // botones del menu y sus respectivas funciones 
-                    if (boton((Rectangle){55, 337, 306, 50}, "Jugar directo  [Enter]", true) || IsKeyPressed(KEY_ENTER))
-                        jugar_directo(aplicacion);
-
-                    if (boton((Rectangle){55, 397, 306, 48}, "Ver historia  [H]", false) || IsKeyPressed(KEY_H))
-                    {   //vemos la cinematica y jugamos al terminarla 
-                        iniciar_cinematica(&aplicacion->historia);
-                        apilar(&aplicacion->pantallas, HISTORIA);
-                    }
-
-                    //salida
-                    if (boton((Rectangle){55, 455, 306, 44}, "Salir", false))
-                        aplicacion->salir = true;
-
-                    //demostracion del grafo
-                    DrawText("G   Mostrar grafo del rostro", 55, ALTO - 45, 17, claro);
-                }
-
-// Dibuja la toma de la cinemática, sus subtítulos y los botones de reproducción.
-static void dibujar_historia(Aplicacion *aplicacion, bool pausa)
-{
-    Cinematica *historia = &aplicacion->historia; //
-    PilaPantallas *pila = &aplicacion->pantallas;
-
-    //ayuda de ia, no entendi muy bien las camaras
-    Camera3D camara = tomar_escena(historia, &aplicacion->escena);
-    dibujar_escena(&aplicacion->escena, camara, aplicacion->mostrar_grafo);
-    DrawRectangle(0, 0, ANCHO, 48, tinta);
-    DrawRectangle(0, ALTO - 140, ANCHO, 140, tinta);
-    DrawText("HISTORIA", 27, 15, 18, menta);
-
-    // La división entre 60 da los minutos y el residuo da los segundos para el reloj mm:ss.
-    int segundos = (int)historia->total;
-    //contador de tiempo de la cinematica 
-    DrawText(TextFormat("%02d:%02d / 01:36", segundos / 60, segundos % 60),
-             ANCHO - 163, 15, 18, claro);
-    // La barra se llena con la proporción entre el tiempo reproducido y la duración de la historia.
-    //ayuda de IA
-    barra((Rectangle){0, 48, ANCHO, 3}, historia->total / DURACION_CINE, Fade(claro, .22f), menta);
-    dibujar_texto_centrado(subtitulo_cine(historia), ALTO - 117, 21, blanco);
-
-    //opciones durante la cinematica 
-    if (opciones_cine(historia))
-        dibujar_texto_centrado("1  Hablar del amanecer     /     2  Hablar de casa", ALTO - 87, 16, menta);
-
-    //para pausar y reanudar 
-    if (boton((Rectangle){340, ALTO - 54, 135, 36}, pausa ? "Reanudar [P]" : "Pausar [P]", pausa))
-    {
-        if (pausa)
-            desapilar(pila);
-        else
-            apilar(pila, PAUSA);
+        //Obtenemos los vertices que vamos a conectar
+        int primero = borde[i].primero;
+        int segundo = borde[i].segundo;
+        int atras_primero = copia[primero];
+        int atras_segundo = copia[segundo];
+        // Creamos dos triangulos laterales y uno para cerrar la parte trasera.
+        if (!agregar_cara(segundo, primero, atras_primero, casco) ||
+            !agregar_cara(segundo, atras_primero, atras_segundo, casco) ||
+            !agregar_cara(atras_segundo, atras_primero, centro, casco))
+            return false;
     }
 
-    //para reiniciar, tambien quita la pausa si la tiene
-    if (boton((Rectangle){486, ALTO - 54, 135, 36}, "Reiniciar [R]", false))
-    {
-        iniciar_cinematica(historia);
-        if (pausa)
-            desapilar(pila);
-    }
-    //salida 
-    if (boton((Rectangle){632, ALTO - 54, 100, 36}, "Salir", false))
-        volver_al_menu(aplicacion);
+    // Revisamos que la cabeza haya quedado cerrada correctamente.
+    int total_aristas = validar_cierre();
 
-    // Durante el último segundo se aumenta la opacidad de una capa oscura para cerrar la historia.
-    //detalles que me agrego la IA  y me gusto (oscurece y luego sale la partida)
-    if (historia->total > DURACION_CINE - 1 && !pausa)
-        DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, Clamp(historia->total - DURACION_CINE + 1, 0, 1)));
-}
 
-// Muestra las opciones de pausa, victoria o derrota.
-static void dibujar_panel_partida(Aplicacion *aplicacion, Pantalla actual)
-{
+    if (total_aristas < 0)
+        return false;
 
-    bool pausa = actual == PAUSA;//si esta en pausa se ponen los mensajes que estan en ese if
-    //si no comprueba si es victoria y si no por defecto se asignan los de derrota 
-    //si nos alcanza 
-    const char *titulo = "El Vigilante te alcanzo";
-    const char *detalle = "La salida sigue ahi. Puedes volver a intentarlo.";
-    //pausa 
-    if (pausa)
-    {
-        titulo = "En pausa";
-        detalle = "La partida se queda donde la dejaste.";
-    }//si ganas 
-    else if (actual == VICTORIA)
-    {
-        titulo = "Despertaste";
-        detalle = "Abriste la salida y escapaste del sueno.";
-    }
-
-// aqui dibija,os lo que .
-    DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, .70f)); //ventana dende se mostrara lo de arriba
-    DrawRectangleRounded((Rectangle){340, 217, 400, 240}, .10f, 12, tinta);
-    dibujar_texto_centrado(titulo, 247, 31, blanco);//aqui va lo que esta arriba 
-    dibujar_texto_centrado(detalle, 289, 17, claro);//
-
-    const char *accion = pausa ? "Reanudar [P]" : "Volver a jugar [Enter]";// si esta en pausa nos muestra reanudar,
-    //si esta en derrota o victoria nos deja volver a jugar 
-    if (boton((Rectangle){394, 331, 292, 45}, accion, true) || (!pausa && IsKeyPressed(KEY_ENTER)))//se asignan teclas pa reanudar
-        //y volver a jugar 
-    {
-        if (pausa)
-            desapilar(&aplicacion->pantallas);//desapila si es pausa 
-        else
-            jugar_directo(aplicacion);//manda a jugar otra vez si es cualquiera de las otras dos 
-    }
-
-    if (boton((Rectangle){394, 385, 292, 43}, "Volver al menu [Esc]", false))// y la opcion de volver al menu
-        volver_al_menu(aplicacion);
-}
-
-// Dibuja el tramo con su cámara y después coloca el HUD en 2D.
-static void dibujar_partida(Aplicacion *aplicacion, Pantalla actual)
-{
-
-    //Usa la partida actual y prepara la camara
-    Partida *partida = &aplicacion->partida;
-    Camera3D camara = camara_partida(partida, IsKeyDown(KEY_Q));
-
-    //Dibuja el mundo y luego la interfaz
-    dibujar_escena(partida, camara, aplicacion->mostrar_grafo);
-    dibujar_hud(partida);
-
-    // La capa oscura desaparece durante el primer medio segundo del primer nivel.
-    if (actual == COMBATE && partida->nivel == 0 && partida->avance < .5f)
-        DrawRectangle(0, 0, ANCHO, ALTO, Fade(tinta, 1 - partida->avance * 2));
-
-   // Pone el panel encima cuando correspond
-    if (actual == PAUSA || actual == VICTORIA || actual == DERROTA)
-        dibujar_panel_partida(aplicacion, actual);
-}
-
-// Dibuja un fotograma de la pantalla activa y lo presenta en la ventana.
-static void dibujar_aplicacion(Aplicacion *aplicacion)
-{
-    //Consulta cuál es la pantalla activa
-    Pantalla actual = pantalla_actual(&aplicacion->pantallas);
-
-    // BeginDrawing y EndDrawing enmarcan todo el dibujo del fotograma.
-    BeginDrawing();
-    //como en open gl
-    ClearBackground((Color){17, 20, 40, 255});
+    // Mostramos la cantidad de vertices, aristas y triangulos de la cabeza.
+    printf("Rostro cerrado: %d vertices, %d aristas, %d triangulos. Contorno original: %d.\n",
+           cantidad_nodos, total_aristas, cantidad_caras, cantidad_borde);
     
-    //Elige qué función de dibujo usar
-    if (actual == MENU)
-        dibujar_menu(aplicacion);
-    else if (es_historia(&aplicacion->pantallas, actual))
-        dibujar_historia(aplicacion, actual == PAUSA);
-    else
-        dibujar_partida(aplicacion, actual);
+    //Confirmamos que todo salio correctamente
+    return true;
+}
 
-    EndDrawing();
+// Recalcula la normal de cada cara y suaviza al combinar las normales de sus vertices.
+static void calcular_normales(void)
+{
+    // Reiniciamos las normales antes de volver a calcularlas.
+    for (int i = 0; i < cantidad_nodos; i++)
+        nodos[i].normal = (Vector3){0};
+
+    for (int i = 0; i < cantidad_caras; i++)
+    {   
+        //Obtenemos los tres v�rtices del tri�ngulo
+        Cara *cara = &caras[i];
+        Vector3 primero = nodos[cara->vertices[0]].actual;
+        Vector3 segundo = nodos[cara->vertices[1]].actual;
+        Vector3 tercero = nodos[cara->vertices[2]].actual;
+
+        // Obtenemos dos lados del triangulo.
+        Vector3 lado_uno = Vector3Subtract(segundo, primero);
+        Vector3 lado_dos = Vector3Subtract(tercero, primero);
+
+        // Calculamos un vector perpendicular a la cara.
+        Vector3 perpendicular = Vector3CrossProduct(lado_uno, lado_dos);
+        float doble_area = Vector3Length(perpendicular);
+
+        //Normalizamos la cara
+        cara->normal = doble_area > 1e-8f ? Vector3Scale(perpendicular, 1 / doble_area) : (Vector3){0, 0, 1};
+        
+        // Sumamos a cada vertice la normal de la cara tomando en cuenta su area.
+        for (int j = 0; j < 3; j++)
+        {
+            Vertice *vertice = &nodos[cara->vertices[j]];
+            vertice->normal = Vector3Add(vertice->normal, Vector3Scale(cara->normal, doble_area));
+        }
+
+    // Normalizamos los vertices para suavizar la iluminacion del rostro.
+    }
+    for (int i = 0; i < cantidad_nodos; i++)
+    {
+        Vector3 normal = nodos[i].normal;
+        nodos[i].normal = Vector3LengthSqr(normal) > 1e-14f ?
+            Vector3Normalize(normal) : (Vector3){0, 0, nodos[i].frente ? 1 : -1};
+    }
+}
+
+// Copia las posiciones y normales al arreglo que raylib dibuja en pantalla.
+static void actualizar_malla(void)
+{
+    //Recalculamos las normales
+    calcular_normales();
+    // Recorremos cada triangulo y sus 3 vertices.
+    for (int i = 0; i < cantidad_caras; i++)
+    {
+        for (int j = 0; j < 3; j++)
+        {
+            int indice = i * 3 + j;
+            Vertice vertice = nodos[caras[i].vertices[j]];
+            
+            // Copiamos las coordenadas XYZ y las normales a la malla.
+            memcpy(&malla.vertices[3 * indice], &vertice.actual, 3 * sizeof(float));
+            memcpy(&malla.normals[3 * indice], &vertice.normal, 3 * sizeof(float));
+        }
+    }
+
+    if (malla.vboId)
+    {
+        // Los canales 0 y 2 son las posiciones y las normales de la malla.
+        int bytes = malla.vertexCount * 3 * (int)sizeof(float);
+        UpdateMeshBuffer(malla, 0, malla.vertices, bytes, 0);
+        UpdateMeshBuffer(malla, 2, malla.normals, bytes, 0);
+    }
+}
+
+// Lee el modelo, lo cierra, prepara la malla de raylib y ubica las cejas y labios.
+bool cargar_rostro(void)
+{
+    // Cargamos los datos del rostro y cerramos la cabeza.
+    if (!leer_nodos() || !leer_caras() || !leer_conexiones() || !cerrar_malla()) return false;
+    
+    //Definimos el tama�o de la malla
+    malla.vertexCount = cantidad_caras * 3;
+    malla.triangleCount = cantidad_caras;
+    unsigned cantidad_vertices = (unsigned)malla.vertexCount;
+    
+    // Reservamos memoria para las coordenadas, normales, texturas y colores.
+    malla.vertices = MemAlloc(cantidad_vertices * 3 * sizeof(float));
+    malla.normals = MemAlloc(cantidad_vertices * 3 * sizeof(float));
+    malla.texcoords = MemAlloc(cantidad_vertices * 2 * sizeof(float));
+    malla.colors = MemAlloc(cantidad_vertices * 4);
+    
+    //Comprobamos que todas las reservas de memoria se hayan realizado correctamente.
+    if (!malla.vertices || !malla.normals || !malla.texcoords || !malla.colors) return false;
+    
+    //Guardamos las coordenadas de textura y los colores
+    for (int i = 0; i < cantidad_caras; i++)
+        for (int j = 0; j < 3; j++)
+        {
+            int indice = i*3 + j;
+            Vector2 coordenada_textura = nodos[caras[i].vertices[j]].coordenada_textura;
+            malla.texcoords[2*indice] = coordenada_textura.x;
+            malla.texcoords[2*indice+1] = coordenada_textura.y;
+            memcpy(&malla.colors[4*indice], &caras[i].color, 4);
+        }
+
+    // Actualizamos la geometria y enviamos la malla a la tarjeta grafica.
+    actualizar_malla();
+    UploadMesh(&malla, true);
+
+    //Verificamos que existan los buffers de posiciones y normales.
+    if (!malla.vboId || !malla.vboId[0] || !malla.vboId[2]) return false;
+
+    //Localizamos los v�rtices de las expresiones
+    const char *nombres[] = {"Labios_8", "Labios_26", "CejaDer_4", "CejaIzq_4"};
+    
+    // Buscamos los vertices que vamos a utilizar para las expresiones.
+    for (int j = 0; j < CANTIDAD_RASGOS; j++)
+    {
+        rasgos[j] = -1;
+        for (int i = 0; i < cantidad_nodos; i++)
+            if (!strcmp(nombres[j], nodos[i].nombre)) { rasgos[j] = i; break; }
+        if (rasgos[j] < 0) return false;
+    }
+    //confirmar la carga
+    return true;
+}
+
+// Guarda la expresion que vemos como punto de partida para la siguiente.
+void cambiar_expresion(Expresion expresion)
+{   
+    // Si ya tenemos esa expresion, salimos de la funcion.
+    if (expresion == expresion_actual) return;
+    
+    //Guardamos la posicion actual de los vertices de la boca y cejas.
+    for (int j = 0; j < CANTIDAD_RASGOS; j++) inicio_expresion[j] = nodos[rasgos[j]].actual;
+    
+    //Seleccionamos la nueva expresi�n
+    expresion_actual = expresion;
+
+    //reiniciamos la animacion
+    tiempo = 0;
+}
+
+// Mueve los vertices del gesto poco a poco y recalcula sus normales.
+void animar_rostro(float segundos)
+{   
+    // Si la animacion ya termino, salimos de la funcion.
+    if (tiempo >= 1) return;
+
+    // Aumentamos el progreso de la animacion, que dura 0.65 segundos.
+    tiempo = Clamp(tiempo + segundos/.65f, 0, 1);
+
+    // Suavizamos el inicio y el final del movimiento.
+    float mezcla = tiempo * tiempo * (3 - 2*tiempo);
+
+    //Movemos los cuatro v�rtices faciales
+    for (int j = 0; j < CANTIDAD_RASGOS; j++)
+    {
+        Vertice *vertice = &nodos[rasgos[j]];
+        vertice->actual = Vector3Lerp(inicio_expresion[j], Vector3Add(vertice->base, gestos[expresion_actual][j]), mezcla);
+    }
+    // Actualizamos los vertices y normales para mostrar la nueva expresion.
+    actualizar_malla();
+}
+
+// Dibuja el rostro del villano utilizando su malla y material.
+void dibujar_rostro(Material material)
+{
+    DrawMesh(malla, material, MatrixIdentity());
+}
+
+// Dibuja una linea entre cada par de vecinos del grafo.
+void dibujar_grafo_rostro(void)
+{
+    //Recorremos todos los nodos del rostro
+    for (int i = 0; i < cantidad_nodos; i++)
+
+        //Recorremos los vecinos de cada nodo
+        for (int j = nodos[i].vecinos; j >= 0; j = vecinos[j].siguiente)
+        {
+            //Evitamos dibujar conexiones repetidas
+            int indice_vecino = vecinos[j].destino;
+            if (indice_vecino <= i) continue;
+
+
+            //Calculamos los extremos de la linea
+            Vector3 origen = Vector3Add(nodos[i].actual, Vector3Scale(nodos[i].normal,.006f));
+            Vector3 destino = Vector3Add(nodos[indice_vecino].actual, Vector3Scale(nodos[indice_vecino].normal,.006f));
+            // DrawLine3D ya aplica la transformacion del personaje.
+            //lo dibuja
+            DrawLine3D(origen, destino, (Color){38,17,66,255});
+        }
+}
+
+// Libera la malla facial de la memoria grafica.
+void liberar_rostro(void)
+{
+    //Liberamos la malla
+    UnloadMesh(malla);
+
+    //Reiniciamos la estructura
+    malla = (Mesh){0};
 }
